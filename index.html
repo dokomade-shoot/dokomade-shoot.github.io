@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#14161f">
+<title>ワンタップ・フリースロー</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+    background: #14161f;
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  canvas {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    cursor: pointer;
+    touch-action: none;
+  }
+  #mute {
+    position: fixed;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 22%;
+    background: rgba(255, 255, 255, .1);
+    color: #f4efe6;
+    cursor: pointer;
+    touch-action: none;
+  }
+  #mute:focus-visible { outline: 3px solid #ffd43b; }
+  #mute svg { display: block; width: 60%; height: 60%; margin: auto; }
+  #mute .off { display: none; }
+  #mute[aria-pressed="true"] .on { display: none; }
+  #mute[aria-pressed="true"] .off { display: inline; }
+</style>
+</head>
+<body>
+<canvas id="game" role="img" aria-label="ワンタップ・フリースローのゲーム画面"></canvas>
+<button id="mute" type="button" aria-label="消音" aria-pressed="false">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor"/>
+    <path class="on" d="M16.5 9a4 4 0 0 1 0 6M19 6.5a8 8 0 0 1 0 11"/>
+    <path class="off" d="M17 9.5l5 5M22 9.5l-5 5"/>
+  </svg>
+</button>
+
+<script>
+'use strict';
+
+// ===== 調整用の定数 =====
+const CONFIG = {
+  maxMisses: 3,
+  gaugeLength: 100,
+  perfectWidth: 4,
+  zoneCenterMin: 20,
+  zoneCenterMax: 80,
+  // 難易度（n = そのプレイでの成功数）
+  sweepStart: 1.2, sweepStep: 0.03, sweepMin: 0.6,  // マーカーが片道にかかる秒数
+  zoneStart: 24, zoneStep: 0.6, zoneMin: 12,        // 成功ゾーンの幅
+  points: { perfect: 3, good: 2, short: 0, long: 0 },
+  // 時間（秒）
+  shootSeconds: 0.8,
+  contactSeconds: 0.5,   // ボールがリングに届くまで
+  gameoverLock: 0.5      // ゲーム終了後、入力を受け付けない時間
+};
+const STORAGE_HIGH = 'freethrow.highScore';
+const STORAGE_MUTED = 'freethrow.muted';
+
+// ===== ルール（描画に依存しない純粋な関数） =====
+function sweepSeconds(n) {
+  return Math.max(CONFIG.sweepMin, CONFIG.sweepStart - CONFIG.sweepStep * n);
+}
+function zoneWidth(n) {
+  return Math.max(CONFIG.zoneMin, CONFIG.zoneStart - CONFIG.zoneStep * n);
+}
+function createZone(n, random) {
+  const span = CONFIG.zoneCenterMax - CONFIG.zoneCenterMin;
+  return { center: CONFIG.zoneCenterMin + random * span, width: zoneWidth(n) };
+}
+function markerPosition(seconds, sweep) {
+  const phase = (seconds / sweep) % 2;
+  return CONFIG.gaugeLength * (phase <= 1 ? phase : 2 - phase);
+}
+// 戻り値: 'perfect' | 'good' | 'short'（左に外れ） | 'long'（右に外れ）
+function judge(position, zone) {
+  const EPS = 1e-9;  // 境界線上を成功にするための誤差吸収
+  const offset = position - zone.center;
+  if (Math.abs(offset) <= CONFIG.perfectWidth / 2 + EPS) return 'perfect';
+  if (Math.abs(offset) <= zone.width / 2 + EPS) return 'good';
+  return offset < 0 ? 'short' : 'long';
+}
+function isHit(result) {
+  return result === 'perfect' || result === 'good';
+}
+function applyResult(stats, result) {
+  const hit = isHit(result);
+  return {
+    score: stats.score + CONFIG.points[result],
+    made: stats.made + (hit ? 1 : 0),
+    misses: stats.misses + (hit ? 0 : 1)
+  };
+}
+
+// ===== 保存 =====
+function load(key) {
+  try { return localStorage.getItem(key); } catch (e) { return null; }
+}
+function save(key, value) {
+  try { localStorage.setItem(key, String(value)); } catch (e) { /* 保存できなくても続行 */ }
+}
+function loadHighScore() {
+  const value = Number(load(STORAGE_HIGH));
+  return Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
+// ===== 効果音 =====
+const sound = {
+  ctx: null, master: null, noise: null, failed: false,
+  muted: load(STORAGE_MUTED) === 'true',
+
+  // ユーザー操作のイベント内から呼ぶ
+  unlock() {
+    if (this.failed) return;
+    try {
+      if (!this.ctx) {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) { this.failed = true; return; }
+        this.ctx = new Ctx();
+        this.master = this.ctx.createGain();
+        this.master.gain.value = this.muted ? 0 : 1;
+        this.master.connect(this.ctx.destination);
+        this.noise = this.ctx.createBuffer(1, this.ctx.sampleRate / 2, this.ctx.sampleRate);
+        const data = this.noise.getChannelData(0);
+        for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+      }
+      this.resume();
+    } catch (e) { this.failed = true; }
+  },
+  resume() { this.setRunning('resume'); },
+  suspend() { this.setRunning('suspend'); },
+  setRunning(method) {
+    if (!this.ctx) return;
+    try {
+      const p = this.ctx[method]();
+      if (p && p.catch) p.catch(() => {});
+    } catch (e) { /* 音なしで続行 */ }
+  },
+  setMuted(muted) {
+    this.muted = muted;
+    if (this.master) this.master.gain.value = muted ? 0 : 1;
+  },
+  envelope(volume, start, length) {
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, start);
+    g.gain.exponentialRampToValueAtTime(volume, start + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, start + length);
+    g.connect(this.master);
+    return g;
+  },
+  tone(type, from, to, length, volume, delay = 0) {
+    const t = this.ctx.currentTime + delay;
+    const osc = this.ctx.createOscillator();
+    osc.type = type;
+    osc.frequency.setValueAtTime(from, t);
+    osc.frequency.exponentialRampToValueAtTime(to, t + length);
+    osc.connect(this.envelope(volume, t, length));
+    osc.start(t);
+    osc.stop(t + length);
+  },
+  swish() {
+    const t = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    const filter = this.ctx.createBiquadFilter();
+    src.buffer = this.noise;
+    filter.type = 'bandpass';
+    filter.Q.value = 0.9;
+    filter.frequency.setValueAtTime(4200, t);
+    filter.frequency.exponentialRampToValueAtTime(1100, t + 0.26);
+    src.connect(filter);
+    filter.connect(this.envelope(0.55, t, 0.28));
+    src.start(t);
+    src.stop(t + 0.28);
+  },
+  play(name) {
+    // 停止中に予約すると再開時にまとめて鳴るため、動作中だけ鳴らす
+    if (this.failed || !this.ctx || this.ctx.state !== 'running') return;
+    try {
+      if (name === 'shoot') this.tone('triangle', 380, 720, 0.09, 0.25);
+      if (name === 'good' || name === 'perfect') this.swish();
+      if (name === 'perfect') {
+        this.tone('sine', 1319, 1319, 0.22, 0.2, 0.05);
+        this.tone('sine', 1976, 1976, 0.38, 0.2, 0.14);
+      }
+      if (name === 'miss') this.tone('triangle', 170, 75, 0.24, 0.6);
+      if (name === 'gameover') {
+        this.tone('sawtooth', 196, 190, 0.75, 0.14);
+        this.tone('square', 233, 228, 0.75, 0.08);
+      }
+    } catch (e) { /* 音なしで続行 */ }
+  }
+};
+
+// ===== ゲームの状態 =====
+const BALL_HOME = { x: 78, y: 452 };
+const BALL_R = 17;
+const RIM = { x: 252, y: 270, rx: 30, ry: 8 };
+
+const game = {
+  state: 'title',
+  time: 0,             // 現在の状態に入ってからの秒数
+  clock: 0,            // 見た目用の通算秒数
+  stats: { score: 0, made: 0, misses: 0 },
+  zone: createZone(0, 0.5),
+  marker: 0,
+  result: null,
+  resolved: false,     // 今のシュートの結果を反映済みか
+  launchY: BALL_HOME.y,
+  netTime: Infinity,   // ネットが揺れ始めてからの秒数
+  highScore: loadHighScore(),
+  newRecord: false
+};
+
+function setState(state) {
+  game.state = state;
+  game.time = 0;
+}
+function startAiming() {
+  game.zone = createZone(game.stats.made, Math.random());
+  game.marker = 0;
+  game.result = null;
+  setState('aiming');
+}
+function startGame() {
+  game.stats = { score: 0, made: 0, misses: 0 };
+  game.newRecord = false;
+  startAiming();
+}
+function shoot() {
+  game.result = judge(game.marker, game.zone);
+  game.resolved = false;
+  game.launchY = idleBallY();
+  setState('shooting');
+  sound.play('shoot');
+}
+function resolveShot() {
+  game.resolved = true;
+  game.stats = applyResult(game.stats, game.result);
+  if (isHit(game.result)) game.netTime = 0;
+  sound.play(isHit(game.result) ? game.result : 'miss');
+  if (game.stats.score > game.highScore) {
+    game.highScore = game.stats.score;
+    game.newRecord = true;
+    save(STORAGE_HIGH, game.highScore);
+  }
+}
+function update(dt) {
+  game.time += dt;
+  game.clock += dt;
+  game.netTime += dt;
+  if (game.state === 'aiming') {
+    game.marker = markerPosition(game.time, sweepSeconds(game.stats.made));
+  } else if (game.state === 'shooting') {
+    if (!game.resolved && game.time >= CONFIG.contactSeconds) resolveShot();
+    if (game.time >= CONFIG.shootSeconds) {
+      if (game.stats.misses >= CONFIG.maxMisses) {
+        setState('gameover');
+        sound.play('gameover');
+      } else {
+        startAiming();
+      }
+    }
+  }
+}
+
+// ===== 時間の管理（経過時間で進め、非表示の間は止める） =====
+let lastTime = performance.now();
+function advance() {
+  if (document.hidden) return;
+  const now = performance.now();
+  const dt = Math.max(0, (now - lastTime) / 1000);
+  lastTime = now;
+  update(dt);
+}
+function onVisibilityChange() {
+  lastTime = performance.now();
+  if (document.hidden) sound.suspend(); else sound.resume();
+}
+
+// ===== 入力 =====
+function press() {
+  const before = game.state;
+  advance();  // 前のフレームから押した瞬間までの時間を反映する
+  if (game.state !== before) return;  // まだ画面に出ていない状態への入力は無視
+  if (game.state === 'title') startGame();
+  else if (game.state === 'aiming') shoot();
+  else if (game.state === 'gameover' && game.time >= CONFIG.gameoverLock) startGame();
+}
+
+const canvas = document.getElementById('game');
+const g = canvas.getContext('2d');
+const muteButton = document.getElementById('mute');
+
+window.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || muteButton.contains(e.target)) return;
+  press();
+});
+window.addEventListener('keydown', (e) => {
+  if (e.code !== 'Space' || e.target === muteButton) return;
+  e.preventDefault();
+  if (e.repeat) return;
+  sound.unlock();
+  press();
+});
+// タッチでは pointerdown の時点で音の再生が許可されないため、離した時に有効化する
+for (const type of ['pointerup', 'touchend', 'click']) {
+  window.addEventListener(type, () => sound.unlock());
+}
+for (const type of ['dblclick', 'contextmenu', 'gesturestart']) {
+  window.addEventListener(type, (e) => e.preventDefault());
+}
+document.addEventListener('visibilitychange', onVisibilityChange);
+
+function showMuted() {
+  muteButton.setAttribute('aria-pressed', String(sound.muted));
+}
+muteButton.addEventListener('click', () => {
+  sound.setMuted(!sound.muted);
+  save(STORAGE_MUTED, sound.muted);
+  showMuted();
+  muteButton.blur();  // 次のスペースキーをシュートに使えるようにする
+});
+showMuted();
+
+// ===== 画面サイズ =====
+const W = 360, H = 640, FLOOR_Y = 400;
+const view = { scale: 1, x: 0, y: 0, dpr: 1, left: 0, top: 0, right: W, bottom: H };
+function resize() {
+  const cw = canvas.clientWidth || 1, ch = canvas.clientHeight || 1;
+  view.dpr = Math.min(window.devicePixelRatio || 1, 3);
+  canvas.width = Math.round(cw * view.dpr);
+  canvas.height = Math.round(ch * view.dpr);
+  view.scale = Math.min(cw / W, ch / H);
+  view.x = (cw - W * view.scale) / 2;
+  view.y = (ch - H * view.scale) / 2;
+  view.left = -view.x / view.scale;
+  view.right = W - view.left;
+  view.top = -view.y / view.scale;
+  view.bottom = H - view.top;
+  const size = Math.max(36, 42 * view.scale);
+  muteButton.style.width = muteButton.style.height = size + 'px';
+  muteButton.style.left = Math.min(cw - size, view.x + 308 * view.scale) + 'px';
+  muteButton.style.top = view.y + 12 * view.scale + 'px';
+}
+window.addEventListener('resize', resize);
+
+// ===== 描画 =====
+const FONT = '"Hiragino Sans", "Yu Gothic UI", "Noto Sans JP", system-ui, sans-serif';
+const COLOR = {
+  text: '#f4efe6', dim: '#aab0c4', orange: '#f5822a', green: '#2fb866', yellow: '#ffd43b', red: '#ff6b57'
+};
+
+function text(str, x, y, size, color, align = 'center', weight = 800) {
+  g.font = `${weight} ${size}px ${FONT}`;
+  g.textAlign = align;
+  g.textBaseline = 'middle';
+  g.fillStyle = color;
+  g.fillText(str, x, y);
+}
+function line(x1, y1, x2, y2) {
+  g.beginPath();
+  g.moveTo(x1, y1);
+  g.lineTo(x2, y2);
+  g.stroke();
+}
+
+function drawGym() {
+  const { left, right, top, bottom } = view;
+  const width = right - left;
+  // 壁
+  const wall = g.createLinearGradient(0, 0, 0, FLOOR_Y);
+  wall.addColorStop(0, '#14161f');
+  wall.addColorStop(1, '#2a2f42');
+  g.fillStyle = wall;
+  g.fillRect(left, top, width, FLOOR_Y - top);
+  g.strokeStyle = 'rgba(255,255,255,.035)';
+  g.lineWidth = 2;
+  for (let x = Math.floor(left / 60) * 60; x <= right; x += 60) line(x, top, x, FLOOR_Y);
+  g.fillStyle = '#1b1e2b';
+  g.fillRect(left, FLOOR_Y - 34, width, 34);
+  g.fillStyle = 'rgba(245,130,42,.5)';
+  g.fillRect(left, FLOOR_Y - 36, width, 3);
+  // ゴールを照らす光
+  const light = g.createRadialGradient(RIM.x, 230, 10, RIM.x, 230, 230);
+  light.addColorStop(0, 'rgba(255,226,170,.2)');
+  light.addColorStop(1, 'rgba(255,226,170,0)');
+  g.fillStyle = light;
+  g.fillRect(RIM.x - 230, 0, 460, FLOOR_Y);
+  // 床
+  const floor = g.createLinearGradient(0, FLOOR_Y, 0, H);
+  floor.addColorStop(0, '#6b4226');
+  floor.addColorStop(1, '#2c1b12');
+  g.fillStyle = floor;
+  g.fillRect(left, FLOOR_Y, width, bottom - FLOOR_Y);
+  g.strokeStyle = 'rgba(0,0,0,.16)';
+  g.lineWidth = 1;
+  for (let i = 1; i < 7; i++) {
+    const y = FLOOR_Y + i * i * 5;
+    line(left, y, right, y);
+  }
+  g.strokeStyle = 'rgba(244,239,230,.45)';
+  g.lineWidth = 3;
+  line(left, 474, right, 474);
+}
+
+function drawHoopBack() {
+  // 支柱と腕
+  g.fillStyle = '#3d4358';
+  g.fillRect(322, 236, 12, 222);
+  g.fillRect(296, 240, 34, 9);
+  g.fillStyle = '#2b3042';
+  g.fillRect(306, 454, 44, 10);
+  // ボード（横から見た形）
+  g.fillStyle = '#e9e6df';
+  g.fillRect(290, 190, 8, 96);
+  g.fillStyle = COLOR.red;
+  g.fillRect(290, 226, 3, 36);
+  // リングの奥側
+  g.strokeStyle = '#b9481f';
+  g.lineWidth = 4;
+  g.beginPath();
+  g.ellipse(RIM.x, RIM.y, RIM.rx, RIM.ry, 0, Math.PI, Math.PI * 2);
+  g.stroke();
+}
+
+function drawHoopFront() {
+  const decay = game.netTime < 1.2 ? Math.exp(-game.netTime * 4) : 0;
+  const sway = decay ? Math.sin(game.netTime * 22) * 9 * decay : 0;
+  const bulge = 7 * decay;
+  const ROWS = 4, COLS = 6, DEPTH = 50;
+  const point = (col, row) => {
+    const r = row / ROWS;
+    const half = RIM.rx * (1 - 0.42 * r) + bulge * Math.sin(r * Math.PI);
+    const c = Math.max(0, Math.min(COLS, col)) / COLS * 2 - 1;
+    return [
+      RIM.x + c * half + sway * r * r,
+      RIM.y + RIM.ry * Math.sqrt(1 - c * c) * (1 - r * 0.6) + DEPTH * r - Math.abs(sway) * r * 0.5
+    ];
+  };
+  g.strokeStyle = 'rgba(244,239,230,.8)';
+  g.lineWidth = 1.4;
+  g.beginPath();
+  for (let row = 0; row < ROWS; row++) {
+    for (let col = 0; col <= COLS; col++) {
+      // 1段ごとに半目ずらして、ひし形の網目にする
+      const a = point(col + (row % 2 ? 0.5 : 0), row);
+      for (const d of [-0.5, 0.5]) {
+        const b = point(col + (row % 2 ? 0.5 : 0) + d, row + 1);
+        g.moveTo(a[0], a[1]);
+        g.lineTo(b[0], b[1]);
+      }
+    }
+  }
+  g.stroke();
+  // リングの手前側
+  g.strokeStyle = '#ff6a2b';
+  g.lineWidth = 4;
+  g.beginPath();
+  g.ellipse(RIM.x, RIM.y, RIM.rx, RIM.ry, 0, 0, Math.PI);
+  g.stroke();
+  line(RIM.x + RIM.rx, RIM.y, 291, RIM.y);
+}
+
+function idleBallY() {
+  return BALL_HOME.y - Math.abs(Math.sin(game.clock * 4.5)) * 24;
+}
+
+// シュート開始から t 秒後のボールの位置。前半は放物線、後半は結果ごとの動き
+const SHOT_PATHS = {
+  perfect: { x: RIM.x, y: RIM.y, arc: 170, vx: 0, vy: 300, fall: 900 },
+  good:    { x: RIM.x, y: RIM.y, arc: 170, vx: 0, vy: 300, fall: 900 },
+  short:   { x: 208, y: 260, arc: 160, vx: -130, vy: 40, fall: 1900 },
+  long:    { x: 296, y: 173, arc: 125, vx: 165, vy: -130, fall: 1900 }
+};
+function shotPosition(t, result, startY) {
+  const p = SHOT_PATHS[result];
+  const u = Math.min(1, t / CONFIG.contactSeconds);
+  const s = Math.max(0, t - CONFIG.contactSeconds);
+  return {
+    x: BALL_HOME.x + (p.x - BALL_HOME.x) * u + p.vx * s,
+    y: Math.min(BALL_HOME.y,
+      startY + (p.y - startY) * u - 4 * p.arc * u * (1 - u) + p.vy * s + p.fall * s * s)
+  };
+}
+
+function drawBall(x, y, r, spin) {
+  g.save();
+  g.translate(x, y);
+  g.rotate(spin);
+  g.fillStyle = COLOR.orange;
+  g.beginPath();
+  g.arc(0, 0, r, 0, Math.PI * 2);
+  g.fill();
+  g.clip();
+  g.strokeStyle = '#6e3210';
+  g.lineWidth = r * 0.11;
+  line(-r, 0, r, 0);
+  line(0, -r, 0, r);
+  for (const side of [-1, 1]) {
+    g.beginPath();
+    g.arc(side * r * 1.25, 0, r * 0.85, 0, Math.PI * 2);
+    g.stroke();
+  }
+  g.restore();
+  // 光は回転させない
+  g.fillStyle = 'rgba(255,255,255,.2)';
+  g.beginPath();
+  g.arc(x - r * 0.35, y - r * 0.4, r * 0.28, 0, Math.PI * 2);
+  g.fill();
+}
+
+function drawPlayBall() {
+  const shooting = game.state === 'shooting';
+  const pos = shooting
+    ? shotPosition(game.time, game.result, game.launchY)
+    : { x: BALL_HOME.x, y: idleBallY() };
+  const height = BALL_HOME.y - pos.y;
+  g.fillStyle = `rgba(0,0,0,${Math.max(0.08, 0.4 - height / 700)})`;
+  g.beginPath();
+  g.ellipse(pos.x, BALL_HOME.y + BALL_R, BALL_R * 0.95, 4, 0, 0, Math.PI * 2);
+  g.fill();
+  drawBall(pos.x, pos.y, BALL_R, shooting ? -game.time * 9 : 0);
+}
+
+function drawHud() {
+  text('SCORE', 24, 24, 11, COLOR.dim, 'left', 700);
+  text(String(game.stats.score), 23, 54, 42, COLOR.text, 'left', 900);
+  const left = CONFIG.maxMisses - game.stats.misses;
+  for (let i = 0; i < CONFIG.maxMisses; i++) {
+    const x = 226 + i * 28;
+    if (i < left) {
+      drawBall(x, 33, 10, 0);
+    } else {
+      g.strokeStyle = 'rgba(244,239,230,.3)';
+      g.lineWidth = 2;
+      g.beginPath();
+      g.arc(x, 33, 9, 0, Math.PI * 2);
+      g.stroke();
+    }
+  }
+}
+
+function drawGauge() {
+  const x0 = 30, y = 540, h = 30, unit = (W - x0 * 2) / CONFIG.gaugeLength;
+  const zone = game.zone;
+  g.fillStyle = 'rgba(12,13,20,.85)';
+  g.beginPath();
+  g.roundRect(x0 - 8, y - 8, W - x0 * 2 + 16, h + 16, 10);
+  g.fill();
+  g.fillStyle = '#3a4056';
+  g.fillRect(x0, y, W - x0 * 2, h);
+  g.fillStyle = COLOR.green;
+  g.fillRect(x0 + (zone.center - zone.width / 2) * unit, y, zone.width * unit, h);
+  g.fillStyle = COLOR.yellow;
+  g.fillRect(x0 + (zone.center - CONFIG.perfectWidth / 2) * unit, y, CONFIG.perfectWidth * unit, h);
+  // マーカー
+  const mx = x0 + game.marker * unit;
+  g.fillStyle = '#0c0d14';
+  g.fillRect(mx - 3, y - 6, 6, h + 12);
+  g.fillStyle = '#fff';
+  g.fillRect(mx - 1.5, y - 6, 3, h + 12);
+  g.beginPath();
+  g.moveTo(mx, y - 4);
+  g.lineTo(mx - 8, y - 17);
+  g.lineTo(mx + 8, y - 17);
+  g.fill();
+  if (game.state === 'aiming' && game.stats.made + game.stats.misses === 0) {
+    text('緑でタップ！ 黄色ならパーフェクト', W / 2, 602, 14, COLOR.text, 'center', 700);
+  }
+}
+
+function drawResult() {
+  if (game.state !== 'shooting' || !game.resolved) return;
+  const t = game.time - CONFIG.contactSeconds;
+  const points = CONFIG.points[game.result];
+  if (points > 0) text('+' + points, 196, 262 - t * 60, 26, COLOR.text);
+  if (game.result === 'perfect') {
+    const pop = 1 + 0.5 * Math.max(0, 1 - t / 0.12);
+    g.save();
+    g.translate(W / 2, 134);
+    g.scale(pop, pop);
+    g.lineJoin = 'round';
+    g.lineWidth = 9;
+    g.strokeStyle = '#14161f';
+    g.font = `900 46px ${FONT}`;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.strokeText('PERFECT!', 0, 0);
+    text('PERFECT!', 0, 0, 46, COLOR.yellow, 'center', 900);
+    g.restore();
+  }
+}
+
+function drawShade() {
+  g.fillStyle = 'rgba(12,13,20,.74)';
+  g.fillRect(view.left, view.top, view.right - view.left, view.bottom - view.top);
+}
+function drawPrompt(str, y) {
+  g.globalAlpha = 0.7 + 0.3 * Math.cos(game.clock * 4);
+  text(str, W / 2, y, 21, COLOR.text);
+  g.globalAlpha = 1;
+}
+function drawTitle() {
+  drawShade();
+  drawBall(W / 2, 142, 38, game.clock * 0.8);
+  text('ワンタップ', W / 2, 224, 34, COLOR.text, 'center', 900);
+  text('フリースロー', W / 2, 272, 46, COLOR.orange, 'center', 900);
+  text('ハイスコア', W / 2, 356, 14, COLOR.dim, 'center', 700);
+  text(String(game.highScore), W / 2, 392, 40, COLOR.text, 'center', 900);
+  drawPrompt('タップでスタート', 516);
+}
+function drawGameover() {
+  drawShade();
+  text('ゲーム終了', W / 2, 150, 28, COLOR.text);
+  text('スコア', W / 2, 218, 14, COLOR.dim, 'center', 700);
+  text(String(game.stats.score), W / 2, 274, 84, COLOR.orange, 'center', 900);
+  if (game.newRecord) text('ハイスコア更新！', W / 2, 340, 20, COLOR.yellow);
+  text('ハイスコア', W / 2, 384, 14, COLOR.dim, 'center', 700);
+  text(String(game.highScore), W / 2, 418, 36, COLOR.text, 'center', 900);
+  if (game.time >= CONFIG.gameoverLock) drawPrompt('タップでもう一度', 500);
+}
+
+function draw() {
+  const k = view.scale * view.dpr;
+  g.setTransform(k, 0, 0, k, view.x * view.dpr, view.y * view.dpr);
+  drawGym();
+  // タイトルと終了画面は文字と重なるため、ゴールを描かない
+  if (game.state === 'title') { drawTitle(); return; }
+  if (game.state === 'gameover') { drawGameover(); return; }
+  drawHoopBack();
+  drawPlayBall();
+  drawHoopFront();
+  drawHud();
+  drawGauge();
+  drawResult();
+}
+
+function frame() {
+  advance();
+  draw();
+  requestAnimationFrame(frame);
+}
+resize();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
