@@ -888,9 +888,523 @@ function drawPlayerAt(x, holding) {
   g.restore();
 }
 
+// ----- 場所ごとの景色（k = 5 以降） -----
+// 選手は x = SCENE_X、足場の上面は PLAYER.y。主役の建物などは x = 230 の付近に置く
+const SCENE_X = 110;
+
+function box(x, y, w, h, color) {
+  g.fillStyle = color;
+  g.fillRect(x, y, w, h);
+}
+function shape(color, ...points) {
+  g.fillStyle = color;
+  g.beginPath();
+  points.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
+  g.closePath();
+  g.fill();
+}
+function disc(x, y, r, color, ry = r) {
+  g.fillStyle = color;
+  g.beginPath();
+  g.ellipse(x, y, r, ry, 0, 0, Math.PI * 2);
+  g.fill();
+}
+function strokes(color, width, ...lines) {
+  g.strokeStyle = color;
+  g.lineWidth = width;
+  for (const [x1, y1, x2, y2] of lines) line(x1, y1, x2, y2);
+}
+// i ごとに決まった値（0〜1）。毎フレーム同じ景色にするため、乱数は使わない
+function noise(i) {
+  const v = Math.sin(i * 127.1 + 11.7) * 43758.5453;
+  return v - Math.floor(v);
+}
+function drawSky(top, bottom, horizon = 460) {
+  const fill = g.createLinearGradient(0, 0, 0, horizon);
+  fill.addColorStop(0, top);
+  fill.addColorStop(1, bottom);
+  box(view.left, view.top, view.right - view.left, view.bottom - view.top, fill);
+}
+function band(y, height, color) {
+  box(view.left, y, view.right - view.left, height, color);
+}
+function drawGround(color, edge) {
+  band(PLAYER.y, view.bottom - PLAYER.y, color);
+  band(PLAYER.y, 6, edge);
+}
+// 画面の幅いっぱいに、step おきに並べる
+function across(step, drawOne) {
+  for (let i = Math.floor(view.left / step); i * step <= view.right; i++) drawOne(i * step, i);
+}
+function drawCloud(x, y, size, color = 'rgba(255,255,255,.85)') {
+  disc(x, y, size, color, size * 0.5);
+  disc(x - size * 0.7, y + size * 0.15, size * 0.6, color, size * 0.34);
+  disc(x + size * 0.75, y + size * 0.12, size * 0.65, color, size * 0.36);
+}
+function drawSkyline(base, step, low, high, color, seed) {
+  across(step, (x, i) => {
+    const h = low + noise(i + seed) * (high - low);
+    box(x, base - h, step * (0.75 + noise(i * 3 + seed) * 0.3), h, color);
+  });
+}
+
+const SCENES = {
+  // 東京スカイツリー
+  5() {
+    drawSky('#2f6fb5', '#cfe8f3');
+    drawCloud(70, 190, 34);
+    drawCloud(310, 160, 26);
+    drawSkyline(466, 26, 30, 80, '#9dbccf', 5);
+    shape('#eef3f6', [208, 466], [225, 262], [235, 262], [252, 466]);
+    const rows = [];
+    for (let y = 262; y < 462; y += 20) {
+      const a = 5 + (y - 262) * 0.083, b = 5 + (y - 242) * 0.083;
+      rows.push([230 - a, y, 230 + b, y + 20], [230 + a, y, 230 - b, y + 20]);
+    }
+    strokes('#9fb4c2', 1.4, ...rows);
+    box(226, 190, 8, 74, '#e2eaef');
+    shape('#c3d1da', [212, 240], [248, 240], [241, 260], [219, 260]);
+    box(213, 246, 34, 4, '#5f7a8c');
+    shape('#c3d1da', [218, 188], [242, 188], [238, 200], [222, 200]);
+    box(219, 192, 22, 3, '#5f7a8c');
+    box(228, 104, 4, 86, '#eef3f6');
+    drawSkyline(466, 34, 12, 44, '#6f90a6', 21);
+    drawGround('#59636f', '#8a95a1');
+    across(46, (x) => box(x, 482, 2, 200, 'rgba(0,0,0,.14)'));
+  },
+  // 横浜
+  6() {
+    drawSky('#233a78', '#f4ab74', 420);
+    disc(70, 380, 26, '#ffe0a3');
+    drawSkyline(408, 24, 10, 46, '#5b5f8c', 9);
+    shape('#c9cfe0', [158, 408], [162, 236], [168, 222], [190, 222], [196, 236], [200, 408]);
+    for (let y = 244; y < 400; y += 12) box(164, y, 30, 4, '#8890b4');
+    g.strokeStyle = '#f7f3ea';
+    g.lineWidth = 3;
+    g.beginPath();
+    g.arc(246, 338, 58, 0, Math.PI * 2);
+    g.stroke();
+    for (let i = 0; i < 16; i++) {
+      const a = i / 16 * Math.PI * 2 + game.clock * 0.1;
+      const x = 246 + Math.cos(a) * 58, y = 338 + Math.sin(a) * 58;
+      strokes('rgba(247,243,234,.6)', 1.2, [246, 338, x, y]);
+      disc(x, y, 5, ['#ff6b57', '#ffd43b', '#4fc3f7', '#8ee08e'][i % 4]);
+    }
+    disc(246, 338, 9, '#ffd43b');
+    strokes('#f7f3ea', 4, [246, 338, 222, 408], [246, 338, 270, 408]);
+    g.fillStyle = '#fff6e6';  // 帆の形のホテル
+    g.beginPath();
+    g.moveTo(312, 408);
+    g.lineTo(312, 312);
+    g.quadraticCurveTo(352, 340, 356, 408);
+    g.fill();
+    band(406, 6, '#3a3f66');
+    band(412, 54, '#31598c');
+    across(38, (x, i) => box(x + noise(i) * 20, 420 + noise(i + 4) * 38, 18, 2, 'rgba(255,214,160,.55)'));
+    drawGround('#7c5135', '#a87449');
+    across(30, (x) => box(x, 472, 2, 200, 'rgba(0,0,0,.22)'));
+  },
+  // 富士山（山頂）
+  7() {
+    drawSky('#234f97', '#ffd9b0', 430);
+    disc(258, 372, 30, '#fff1c9');
+    disc(258, 372, 46, 'rgba(255,241,201,.3)');
+    across(70, (x, i) => drawCloud(x + noise(i) * 30, 418 + noise(i + 8) * 14, 44, '#dfe7f4'));
+    band(430, 40, '#f4f7fc');
+    across(58, (x, i) => drawCloud(x + noise(i + 3) * 26, 446 + noise(i + 5) * 14, 40, '#ffffff'));
+    // 火口のふちの、いちばん高い所
+    shape('#5d5a70', [view.left, 466], [view.left, 392], [-20, 372], [18, 352], [44, 392], [84, 466]);
+    shape('#ffffff', [view.left, 412], [view.left, 390], [-20, 370], [18, 350], [40, 388], [26, 382], [12, 398], [-6, 386], [-26, 404]);
+    // 山頂から下る斜面
+    shape('#6b6880', [view.left, 466], [264, 466], [view.right, 466 + (view.right - 264) * 0.62], [view.right, view.bottom], [view.left, view.bottom]);
+    shape('#ffffff', [view.left, 464], [266, 464], [324, 502], [300, 498], [282, 516], [258, 496], [236, 520], [206, 498],
+      [178, 522], [146, 500], [112, 524], [78, 500], [44, 522], [10, 502], [-24, 522], [view.left, 500]);
+    // 山頂の標柱と鳥居
+    box(172, 360, 24, 106, '#8a5f3c');
+    box(172, 360, 24, 4, '#a87b52');
+    ['富', '士', '山', '頂'].forEach((c, i) => text(c, 184, 378 + i * 22, 17, '#fff8ea'));
+    box(214, 398, 6, 68, '#d8482f');
+    box(250, 398, 6, 68, '#d8482f');
+    shape('#d8482f', [202, 388], [268, 388], [264, 398], [206, 398]);
+    box(210, 408, 50, 5, '#d8482f');
+  },
+  // 大阪（城）
+  8() {
+    drawSky('#2f74c8', '#d5edf8');
+    drawCloud(300, 190, 28);
+    drawCloud(60, 220, 30);
+    drawSkyline(446, 30, 14, 50, '#a9c6d8', 14);
+    shape('#9a9484', [162, 446], [178, 392], [284, 392], [300, 446]);
+    for (let y = 402; y < 446; y += 11) strokes('rgba(0,0,0,.16)', 1.5, [176 - (y - 392) * 0.28, y, 286 + (y - 392) * 0.28, y]);
+    [[392, 46, 32], [354, 38, 30], [318, 30, 28], [284, 22, 26]].forEach(([base, half, h]) => {
+      box(231 - half, base - h, half * 2, h, '#fbf8ee');
+      for (let x = -half + 7; x < half - 5; x += 13) box(231 + x, base - h * 0.55, 6, 8, '#4b4a46');
+      shape('#3c8a76', [231 - half - 12, base - h + 5], [231 - half + 6, base - h - 9], [231 + half - 6, base - h - 9], [231 + half + 12, base - h + 5]);
+      shape('#3c8a76', [231 - 13, base - h - 2], [231, base - h - 17], [231 + 13, base - h - 2]);
+      disc(231, base - h - 5, 2.5, '#ffd43b');
+    });
+    shape('#3c8a76', [204, 258], [214, 238], [248, 238], [258, 258]);
+    shape('#ffd43b', [211, 239], [207, 226], [217, 238]);
+    shape('#ffd43b', [251, 239], [255, 226], [245, 238]);
+    across(34, (x, i) => disc(x + noise(i) * 12, 450, 19 + noise(i + 2) * 7, i % 3 ? '#f6b3c6' : '#5c9a5a', 15));
+    drawGround('#827c6d', '#aaa391');
+    for (let row = 0; row < 7; row++) {
+      band(494 + row * 26, 2, 'rgba(0,0,0,.2)');
+      across(52, (x) => box(x + (row % 2) * 26, 470 + row * 26, 2, 25, 'rgba(0,0,0,.2)'));
+    }
+  },
+  // 沖縄
+  9() {
+    drawSky('#1287d2', '#c4f1f4', 390);
+    disc(60, 170, 24, '#fff6c9');
+    [[250, 350, 60], [205, 366, 40], [300, 362, 46], [262, 310, 40], [240, 280, 26]].forEach(([x, y, r]) => disc(x, y, r, '#ffffff', r * 0.72));
+    band(380, 26, '#0d86b4');
+    band(400, 26, '#19b3bf');
+    band(422, 26, '#4bd6c8');
+    band(444, 24, '#a9efdc');
+    across(44, (x, i) => box(x + noise(i) * 24 + Math.sin(game.clock + i) * 4, 388 + noise(i + 6) * 60, 22, 2, 'rgba(255,255,255,.6)'));
+    shape('#2f9a63', [view.left, 384], [view.left, 366], [-10, 362], [40, 384]);
+    // ヤシの木
+    g.strokeStyle = '#8a6540';
+    g.lineWidth = 9;
+    g.beginPath();
+    g.moveTo(222, 468);
+    g.quadraticCurveTo(232, 390, 208, 314);
+    g.stroke();
+    for (const [dx, dy] of [[-58, 10], [-46, -26], [-12, -44], [30, -36], [56, -8], [48, 28], [-40, 38]]) {
+      g.strokeStyle = '#2e9e4f';
+      g.lineWidth = 9;
+      g.lineCap = 'round';
+      g.beginPath();
+      g.moveTo(208, 314);
+      g.quadraticCurveTo(208 + dx * 0.6, 314 + dy - 16, 208 + dx, 314 + dy + 14);
+      g.stroke();
+      g.lineCap = 'butt';
+    }
+    disc(203, 320, 5, '#7a4b28');
+    disc(213, 321, 5, '#7a4b28');
+    drawGround('#efdcae', '#fff0c8');
+    // シーサー
+    box(268, 440, 46, 28, '#a9a08c');
+    disc(286, 428, 15, '#c65f38', 12);
+    box(274, 430, 7, 12, '#c65f38');
+    box(292, 428, 8, 14, '#c65f38');
+    disc(299, 414, 15, '#9a3f22');
+    disc(300, 415, 10, '#d97a4e');
+    disc(297, 412, 2, '#1c1410');
+    disc(304, 412, 2, '#1c1410');
+    box(295, 418, 10, 4, '#fff5e0');
+  },
+  // 台湾
+  10() {
+    drawSky('#2a1d5e', '#f28d6d', 440);
+    shape('#4b3a72', [view.left, 446], [view.left, 390], [20, 366], [90, 404], [150, 380], [220, 410], [330, 372], [view.right, 400], [view.right, 446]);
+    drawSkyline(466, 28, 20, 62, '#3a2d5f', 31);
+    // 段を重ねた高層ビル
+    shape('#2f8f8a', [204, 466], [212, 392], [248, 392], [256, 466]);
+    for (let i = 0; i < 8; i++) {
+      const y = 392 - i * 24;
+      shape(i % 2 ? '#3fa79d' : '#46b3a8', [214, y], [209, y - 24], [251, y - 24], [246, y]);
+      box(212, y - 20, 36, 3, '#ffe08a');
+      box(209, y - 25, 42, 3, '#256f6c');
+    }
+    box(220, 184, 20, 16, '#3fa79d');
+    box(225, 168, 10, 18, '#46b3a8');
+    box(228, 124, 4, 46, '#bfe9e2');
+    // 赤いちょうちん
+    const ropeY = (x) => 316 + Math.abs(((x % 120) + 120) % 120 - 60) * -0.25;
+    across(20, (x) => strokes('#1f1638', 1.5, [x, ropeY(x), x + 20, ropeY(x + 20)]));
+    across(40, (x, i) => {
+      const y = ropeY(x) + 15 + Math.sin(game.clock * 1.6 + i) * 1.5;
+      disc(x, y, 14, 'rgba(255,120,70,.25)');
+      disc(x, y, 10, '#e8382d', 9);
+      box(x - 5, y - 10, 10, 3, '#ffd43b');
+      box(x - 5, y + 7, 10, 3, '#ffd43b');
+    });
+    drawGround('#54455c', '#7d6a80');
+    across(40, (x) => box(x, 472, 2, 200, 'rgba(0,0,0,.18)'));
+  },
+  // タイ
+  11() {
+    drawSky('#d9772f', '#ffe7ad', 440);
+    disc(80, 330, 34, '#fff3cf');
+    across(48, (x, i) => disc(x, 452, 34, '#6f8a45', 20 + noise(i) * 14));
+    const chedi = (x, base, k) => {
+      const P = (dx, dy) => [x + dx * k, base - dy * k];
+      shape('#c98a1e', P(-46, 0), P(-46, 12), P(46, 12), P(46, 0));
+      shape('#e3a72c', P(-38, 12), P(-38, 24), P(38, 24), P(38, 12));
+      shape('#c98a1e', P(-31, 24), P(-31, 34), P(31, 34), P(31, 24));
+      g.fillStyle = '#f2bf3f';
+      g.beginPath();
+      g.moveTo(...P(-29, 34));
+      g.quadraticCurveTo(...P(-22, 60), ...P(-15, 92));
+      g.quadraticCurveTo(...P(0, 104), ...P(15, 92));
+      g.quadraticCurveTo(...P(22, 60), ...P(29, 34));
+      g.fill();
+      shape('#c98a1e', P(-10, 96), P(-10, 106), P(10, 106), P(10, 96));
+      shape('#f2bf3f', P(-9, 106), P(0, 210), P(9, 106));
+      for (let i = 0; i < 5; i++) shape('#c98a1e', P(-8 + i * 1.3, 112 + i * 14), P(-8 + i * 1.3, 116 + i * 14), P(8 - i * 1.3, 116 + i * 14), P(8 - i * 1.3, 112 + i * 14));
+      shape('rgba(255,255,255,.35)', P(-20, 40), P(-11, 90), P(-6, 90), P(-12, 40));
+    };
+    chedi(172, 452, 0.62);
+    chedi(300, 452, 0.62);
+    chedi(236, 456, 1.25);
+    drawGround('#a94e33', '#d98255');
+    across(36, (x) => box(x, 472, 2, 200, 'rgba(0,0,0,.18)'));
+    // ゾウ
+    disc(294, 434, 25, '#7f8794', 19);
+    for (const x of [274, 286, 300, 310]) box(x, 442, 8, 25, '#747c89');
+    disc(320, 424, 14, '#8b93a0');
+    disc(314, 425, 9, '#6d7582', 12);
+    g.strokeStyle = '#8b93a0';
+    g.lineWidth = 7;
+    g.beginPath();
+    g.moveTo(330, 428);
+    g.quadraticCurveTo(340, 446, 334, 460);
+    g.stroke();
+    disc(325, 420, 1.8, '#15171c');
+    box(278, 414, 30, 9, '#d8392f');
+    box(278, 421, 30, 3, '#ffd43b');
+  },
+  // インド
+  12() {
+    drawSky('#c9676f', '#fdebd2', 430);
+    disc(66, 300, 28, '#fff2d8');
+    across(40, (x, i) => disc(x, 440, 26, '#5f8a57', 14 + noise(i) * 10));
+    const marble = '#fffaf0', shadeColor = '#e2d5c4';
+    const onion = (x, y, r) => {
+      g.fillStyle = marble;
+      g.beginPath();
+      g.moveTo(x - r * 0.8, y);
+      g.bezierCurveTo(x - r * 1.5, y - r * 0.9, x - r * 0.5, y - r * 1.5, x, y - r * 2);
+      g.bezierCurveTo(x + r * 0.5, y - r * 1.5, x + r * 1.5, y - r * 0.9, x + r * 0.8, y);
+      g.fill();
+      strokes('#d9a441', 2, [x, y - r * 2, x, y - r * 2.4]);
+    };
+    const arch = (x, base, w, h, color) => {
+      g.fillStyle = color;
+      g.beginPath();
+      g.moveTo(x - w, base);
+      g.lineTo(x - w, base - h * 0.6);
+      g.quadraticCurveTo(x - w * 0.8, base - h * 0.9, x, base - h);
+      g.quadraticCurveTo(x + w * 0.8, base - h * 0.9, x + w, base - h * 0.6);
+      g.lineTo(x + w, base);
+      g.fill();
+    };
+    for (const x of [150, 310]) {
+      shape(marble, [x - 6, 428], [x - 4, 304], [x + 4, 304], [x + 6, 428]);
+      for (const y of [390, 350, 312]) box(x - 7, y, 14, 3, shadeColor);
+      onion(x, 304, 6);
+    }
+    box(140, 426, 180, 14, shadeColor);
+    box(182, 352, 96, 74, marble);
+    box(208, 340, 44, 86, '#fffdf7');
+    onion(196, 352, 12);
+    onion(264, 352, 12);
+    box(212, 326, 36, 16, marble);
+    onion(230, 328, 29);
+    arch(230, 426, 15, 70, '#8c7466');
+    for (const x of [193, 267]) { arch(x, 386, 7, 26, '#a8917f'); arch(x, 424, 7, 28, '#a8917f'); }
+    band(440, 26, '#7db7c4');
+    box(214, 440, 32, 26, 'rgba(255,250,240,.6)');
+    drawGround('#b9714e', '#e0a57c');
+    across(44, (x) => box(x, 472, 2, 200, 'rgba(0,0,0,.16)'));
+  },
+  // フランス
+  13() {
+    drawSky('#3a66b0', '#f8dcc9');
+    drawCloud(74, 210, 30, 'rgba(255,255,255,.7)');
+    drawCloud(312, 170, 24, 'rgba(255,255,255,.7)');
+    across(44, (x, i) => {
+      const h = 40 + noise(i + 2) * 22;
+      box(x, 458 - h, 42, h, '#e4d4b8');
+      shape('#66768a', [x, 458 - h], [x + 6, 444 - h], [x + 36, 444 - h], [x + 42, 458 - h]);
+      for (let wx = 6; wx < 38; wx += 12) box(x + wx, 468 - h, 6, 9, '#8b8676');
+    });
+    // エッフェル塔
+    const iron = '#6b4a35', X = 230;
+    g.fillStyle = iron;
+    g.beginPath();
+    g.moveTo(X - 62, 462);
+    g.quadraticCurveTo(X - 16, 350, X - 4, 150);
+    g.lineTo(X + 4, 150);
+    g.quadraticCurveTo(X + 16, 350, X + 62, 462);
+    g.lineTo(X + 38, 462);
+    g.quadraticCurveTo(X, 372, X - 38, 462);
+    g.fill();
+    shape('#b9c4da', [X - 13, 392], [X - 5, 316], [X + 5, 316], [X + 13, 392]);
+    const cross = [];
+    for (let y = 318; y < 390; y += 18) cross.push([X - 12, y, X + 12, y + 18], [X + 12, y, X - 12, y + 18]);
+    for (let y = 180; y < 300; y += 14) cross.push([X - 8, y, X + 8, y + 14]);
+    strokes(iron, 2.4, ...cross.slice(0, 8));
+    strokes('rgba(255,220,180,.35)', 1.2, ...cross.slice(8), [X - 50, 452, X - 28, 412], [X + 50, 452, X + 28, 412]);
+    box(X - 38, 392, 76, 8, '#553826');
+    box(X - 22, 306, 44, 7, '#553826');
+    box(X - 9, 176, 18, 6, '#553826');
+    box(X - 1.5, 118, 3, 34, iron);
+    across(30, (x, i) => disc(x + 10, 462, 17, '#3f7d46', 11 + noise(i + 9) * 5));
+    drawGround('#4f8f4a', '#7cba62');
+  },
+  // ニューヨーク
+  14() {
+    drawSky('#0c1638', '#5a5f9c');
+    disc(80, 180, 18, '#f7f0d2');
+    const tower = (x, w, top, color, seed) => {
+      box(x, top, w, 470 - top, color);
+      for (let y = top + 8; y < 460; y += 13) {
+        for (let wx = 5; wx < w - 5; wx += 9) if (noise(seed + y * 3 + wx) > 0.45) box(x + wx, y, 4, 6, '#ffd98a');
+      }
+    };
+    across(52, (x, i) => tower(x, 46, 300 + noise(i + 40) * 90, '#1d2650', i));
+    tower(152, 40, 236, '#2b3568', 71);
+    box(160, 212, 24, 24, '#2b3568');
+    box(167, 190, 10, 24, '#2b3568');
+    box(171, 150, 2, 42, '#8d98cf');
+    // 自由の女神
+    const green = '#7fcbb0', dark = '#58a38b';
+    box(222, 408, 60, 58, '#b5a68c');
+    box(214, 452, 76, 14, '#998b73');
+    box(228, 398, 48, 12, '#cabb9f');
+    shape(green, [234, 398], [240, 318], [264, 318], [274, 398]);
+    strokes(dark, 2, [246, 326, 242, 396], [254, 326, 254, 396], [261, 330, 266, 396]);
+    disc(252, 304, 10, green, 12);
+    for (let i = -3; i <= 3; i++) {
+      const a = -Math.PI / 2 + i * 0.36;
+      strokes(green, 2.4, [252 + Math.cos(a) * 9, 299 + Math.sin(a) * 9, 252 + Math.cos(a) * 20, 299 + Math.sin(a) * 20]);
+    }
+    strokes(green, 9, [262, 324, 278, 268]);
+    shape(dark, [271, 266], [287, 266], [283, 256], [275, 256]);
+    shape('#ffb52e', [273, 256], [279, 236 + Math.sin(game.clock * 9) * 2], [285, 256]);
+    shape(dark, [232, 336], [244, 332], [248, 356], [236, 360]);
+    drawGround('#71392f', '#a35a48');
+    for (let row = 0; row < 12; row++) {
+      band(482 + row * 14, 2, 'rgba(0,0,0,.22)');
+      across(32, (x) => box(x + (row % 2) * 16, 470 + row * 14, 2, 13, 'rgba(0,0,0,.22)'));
+    }
+  },
+  // ブラジル
+  15() {
+    drawSky('#1a7fc6', '#ffe3a6', 430);
+    disc(74, 360, 28, '#fff3c4');
+    g.fillStyle = '#5b8f7a';  // 海から突き出た岩山
+    g.beginPath();
+    g.moveTo(286, 446);
+    g.bezierCurveTo(300, 330, 350, 320, 374, 446);
+    g.fill();
+    band(424, 44, '#1f9cb8');
+    across(40, (x, i) => box(x + noise(i) * 20, 430 + noise(i + 3) * 28, 20, 2, 'rgba(255,255,255,.5)'));
+    g.fillStyle = '#2f7d47';
+    g.beginPath();
+    g.moveTo(130, 452);
+    g.bezierCurveTo(190, 420, 196, 262, 230, 256);
+    g.bezierCurveTo(262, 262, 262, 420, 320, 452);
+    g.fill();
+    for (let i = 0; i < 26; i++) {
+      const y = 300 + noise(i + 60) * 140, half = (y - 262) * 0.36;
+      disc(228 + (noise(i + 90) * 2 - 1) * half, y, 8, i % 2 ? '#3c9455' : '#27693c', 6);
+    }
+    // 両腕を広げた像
+    box(222, 244, 16, 14, '#d9d4c5');
+    shape('#fbf8ef', [222, 246], [225, 194], [235, 194], [238, 246]);
+    shape('#fbf8ef', [184, 198], [184, 205], [226, 212], [234, 212], [276, 205], [276, 198], [234, 194], [226, 194]);
+    disc(230, 186, 6.5, '#fbf8ef', 7.5);
+    band(452, 16, '#f6e2af');
+    // 波模様の海岸の歩道
+    drawGround('#f5f1e6', '#d8d2c2');
+    for (let row = 0; row < 7; row++) {
+      g.strokeStyle = '#26262b';
+      g.lineWidth = 9;
+      g.beginPath();
+      for (let x = view.left; x <= view.right + 8; x += 8) {
+        const y = 486 + row * 24 + Math.sin(x / 15 + row) * 6;
+        if (x === view.left) g.moveTo(x, y); else g.lineTo(x, y);
+      }
+      g.stroke();
+    }
+  }
+};
+
+for (let k = 16; k <= LAST_PLACE; k++) SCENES[k] = SCENES[15];  // 宇宙の景色はまだない
+
+// ボールが飛んでいる途中の空
+function drawTravel() {
+  const width = view.right - view.left + 240;
+  drawSky('#1f6fc4', '#b9e2f7', 640);
+  for (let i = 0; i < 12; i++) {
+    const x = noise(i + 1) * width - game.clock * (500 + noise(i + 30) * 400);
+    drawCloud(view.left - 120 + ((x % width) + width) % width, 90 + noise(i + 50) * 400, 26 + noise(i + 70) * 30);
+  }
+}
+// 景色を横に並べ、position 番目（小数なら途中）を映す
+function drawPanels(position, panels) {
+  const width = view.right - view.left;
+  panels.forEach((drawPanel, i) => {
+    const dx = (i - position) * width;
+    if (Math.abs(dx) >= width) return;
+    g.save();
+    g.beginPath();
+    g.rect(view.left + dx - 0.5, view.top, width + 1, view.bottom - view.top);
+    g.clip();
+    g.translate(dx, 0);
+    drawPanel();
+    g.restore();
+  });
+}
+// 遠くから打ったボールの画面上の位置。リングに届いた後は shotPosition と同じ
+function farShotPosition(t) {
+  const { flight, result, launch } = game;
+  const start = { x: launch.x + SCENE_X - PLAYER.x, y: launch.y }, middle = { x: 185, y: 185 };
+  const u = t / flight;
+  if (u >= 1) return shotPosition(t, flight, result, start, 1);
+  if (u < 0.35) {
+    const v = u / 0.35, e = 1 - (1 - v) ** 2;
+    return { x: start.x + (middle.x - start.x) * e, y: start.y + (middle.y - start.y) * e - 120 * v * (1 - v) };
+  }
+  if (u < 0.62) return { x: middle.x, y: middle.y + Math.sin((u - 0.35) / 0.27 * Math.PI * 2) * 7 };
+  const v = (u - 0.62) / 0.38, goal = SHOT_PATHS[result];
+  return { x: middle.x + (goal.x - middle.x) * v ** 1.3, y: middle.y + (goal.y - middle.y) * v - 200 * v * (1 - v) };
+}
+function drawTrail({ x, y }, strength) {
+  if (strength <= 0) return;
+  g.lineCap = 'round';
+  strokes(`rgba(255,255,255,${0.7 * strength})`, 3, [x - 24, y - 8, x - 70, y - 8], [x - 26, y + 1, x - 96, y + 1], [x - 24, y + 10, x - 62, y + 10]);
+  g.lineCap = 'butt';
+}
+
 // ----- 場面 -----
 function drawWorld() {
-  const spot = GYM_SPOTS[Math.min(game.place, 4)], home = gymCamera(GYM_SPOTS.indexOf(spot));
+  if (game.place >= 5) drawFarWorld(); else drawGymWorld();
+  // 明るい景色でも、上の文字を読めるようにする
+  const shade = g.createLinearGradient(0, 0, 0, 104);
+  shade.addColorStop(0, 'rgba(12,13,20,.72)');
+  shade.addColorStop(0.65, 'rgba(12,13,20,.5)');
+  shade.addColorStop(1, 'rgba(12,13,20,0)');
+  box(view.left, view.top, view.right - view.left, 104 - view.top, shade);
+}
+function drawFarWorld() {
+  const place = (holding) => () => {
+    SCENES[game.place]();
+    drawPlayerAt(SCENE_X, holding);
+  };
+  if (game.state === 'moving') {
+    const t = ease(game.time / CONFIG.moveSeconds);
+    drawPanels(1 - t, [place(true), () => drawGymScene(GOAL_CAMERA)]);
+  } else if (game.state === 'shooting') {
+    const u = game.time / game.flight, pos = farShotPosition(game.time);
+    const position = ease((u - 0.12) / 0.23) + ease((u - 0.6) / 0.25);
+    const arrived = position >= 2;  // ゴールの前後関係を正しくするため、着いた後は体育館の中に描く
+    drawPanels(position, [place(false), drawTravel, () => drawGymScene(GOAL_CAMERA, arrived && (() => drawFlyingBall(pos)))]);
+    if (!arrived) {
+      drawTrail(pos, Math.min(1, position, 2 - position));
+      drawBall(pos.x, pos.y, BALL_R, -game.time * 9);
+    }
+  } else {
+    place(true)();
+    drawGoalArrow(0);
+  }
+}
+function drawGymWorld() {
+  const spot = GYM_SPOTS[game.place], home = gymCamera(game.place);
   if (game.state === 'shooting') {
     const start = { x: game.launch.x + spot.x - PLAYER.x, y: game.launch.y };
     drawGymScene(mixCamera(home, GOAL_CAMERA, ease(game.time / game.flight)), () => {
@@ -898,7 +1412,7 @@ function drawWorld() {
       drawFlyingBall(shotPosition(game.time, game.flight, game.result, start, spot.arc));
     });
   } else if (game.state === 'moving') {
-    const t = ease(game.time / CONFIG.moveSeconds), from = GYM_SPOTS[Math.min(game.from, 4)].x;
+    const t = ease(game.time / CONFIG.moveSeconds), from = GYM_SPOTS[game.from].x;
     drawGymScene(mixCamera(GOAL_CAMERA, home, t), () => drawPlayerAt(from + (spot.x - from) * t, true));
   } else {
     drawGymScene(home, () => drawPlayerAt(spot.x, true));
@@ -1048,8 +1562,10 @@ function draw() {
   const k = view.scale * view.dpr;
   g.setTransform(k, 0, 0, k, view.x * view.dpr, view.y * view.dpr);
   if (game.state === 'title' || game.state === 'gameover') {
-    drawGymScene(GOAL_CAMERA, null, false);  // 文字と重なるため、ゴールは描かない
-    if (game.state === 'title') drawTitle(); else drawGameover();
+    const over = game.state === 'gameover';
+    if (over && game.stats.place >= 5) SCENES[game.stats.place]();
+    else drawGymScene(GOAL_CAMERA, null, false);  // 文字と重なるため、ゴールは描かない
+    if (over) drawGameover(); else drawTitle();
     return;
   }
   drawWorld();
