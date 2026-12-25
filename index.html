@@ -96,10 +96,12 @@ const CONFIG = {
   // 時間（秒）
   cancelSeconds: 0.1,    // これより早く離したら、ミスにせず構えに戻す
   landSeconds: 0.8,      // 離してから、選手が着地して構えに戻るまで
-  flightStart: 0.8, flightStep: 0.1, flightMax: 2.5,  // ボールがリングに届くまで（k で決まる）
+  flightStart: 0.8, flightStep: 0.1,                   // ボールがリングに届くまで（体育館の中）
+  farFlight: { start: 2.2, step: 0.18, max: 4.2 },     // 体育館の外（k = 5 以降）から打った時
   hitSeconds: 0.45,      // 成功を見せてから、次の場所へ移り始めるまで
   missSeconds: 1.1,      // ミスを見せてから、終了画面へ進むまで
   moveSeconds: 0.6,      // 次の場所への移動
+  leapSeconds: 0.8,      // 天窓から飛び出して、体育館の外の場所へ移る時
   bannerSeconds: 1.6,    // 「○○まで来た！」を表示する時間（移動中を含む）
   gameoverLock: 0.5      // ゲーム終了後、入力を受け付けない時間
 };
@@ -151,7 +153,9 @@ function zoneWidth(k) {
   return Math.max(CONFIG.zoneMin, CONFIG.zoneStart - CONFIG.zoneStep * k);
 }
 function flightSeconds(k) {
-  return Math.min(CONFIG.flightMax, CONFIG.flightStart + CONFIG.flightStep * k);
+  if (k <= FAR_END_PLACE) return CONFIG.flightStart + CONFIG.flightStep * k;
+  const { start, step, max } = CONFIG.farFlight;
+  return Math.min(max, start + step * (k - FAR_END_PLACE - 1));
 }
 function createZone(k) {
   return { center: CONFIG.zoneCenter, width: zoneWidth(k) };
@@ -309,7 +313,8 @@ const game = {
   place: 0,            // 今のシュートを打つ場所。成功しても、次に構えるまで変えない
   zone: createZone(0),
   motionLength: motionSeconds(0),  // 今のシュートのモーションの秒数
-  flight: flightSeconds(0),        // 今のシュートでボールが飛ぶ秒数
+  flight: CONFIG.flightStart,      // 今のシュートでボールが飛ぶ秒数
+  moveLength: CONFIG.moveSeconds,  // 今の移動にかかる秒数
   from: 0,             // 移動する前の場所
   arrival: -Infinity,  // 最後に移動を始めた時の clock
   progress: 0,         // モーションの進行度。離した後はその時の値を保つ
@@ -348,6 +353,7 @@ function getReady() {
 function moveOn() {
   game.from = game.place;
   prepareShot();
+  game.moveLength = game.place > FAR_END_PLACE ? CONFIG.leapSeconds : CONFIG.moveSeconds;
   game.arrival = game.clock;
   setState('moving');
 }
@@ -399,7 +405,7 @@ function update(dt) {
       setState('gameover');
       sound.play('gameover');
     }
-  } else if (game.state === 'moving' && game.time >= CONFIG.moveSeconds) {
+  } else if (game.state === 'moving' && game.time >= game.moveLength) {
     setState('ready');
   }
 }
@@ -643,15 +649,15 @@ function drawGym({ left, right, top, bottom }) {
 // 体育館を1画面分描く。actors: ゴールの手前側より奥に描くもの（選手とボール）
 // farHoop: 反対側のゴールの濃さ（0〜1）
 function drawGymScene(camera, actors, showHoop = true, farHoop = 1) {
-  const { zoom, center } = camera;
+  const { zoom, center, floor = PLAYER.y } = camera;  // floor: 画面上の足元の高さ。ふつうは変えない
   g.save();
-  g.translate(W / 2 - center * zoom, PLAYER.y * (1 - zoom));  // 足元の高さは変えない
+  g.translate(W / 2 - center * zoom, floor - PLAYER.y * zoom);
   g.scale(zoom, zoom);
   drawGym({
     left: center + (view.left - W / 2) / zoom,
     right: center + (view.right - W / 2) / zoom,
-    top: PLAYER.y + (view.top - PLAYER.y) / zoom,
-    bottom: PLAYER.y + (view.bottom - PLAYER.y) / zoom
+    top: PLAYER.y + (view.top - floor) / zoom,
+    bottom: PLAYER.y + (view.bottom - floor) / zoom
   });
   if (showHoop) {
     g.save();
@@ -831,11 +837,11 @@ function drawHelmet({ x, y }) {
   g.arc(x, y, 13, -1.1, -0.3);
   g.stroke();
 }
-function drawPlayer(pose, holding) {
+function drawPlayer(pose, holding, shadow = true) {
   const s = skeleton(pose);
   const between = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
   const tiptoe = Math.min(6, pose.lift * 0.3);
-  drawShadow(PLAYER.x, 24 - pose.lift * 0.12, pose.lift);
+  if (shadow) drawShadow(PLAYER.x, 24 - pose.lift * 0.12, pose.lift);
   g.save();
   g.lineCap = 'round';
   g.lineJoin = 'round';
@@ -961,12 +967,6 @@ function noise(i) {
   const v = Math.sin(i * 127.1 + 11.7) * 43758.5453;
   return v - Math.floor(v);
 }
-function drawSky(top, bottom, horizon = 460) {
-  const fill = g.createLinearGradient(0, 0, 0, horizon);
-  fill.addColorStop(0, top);
-  fill.addColorStop(1, bottom);
-  box(view.left, view.top, view.right - view.left, view.bottom - view.top, fill);
-}
 function band(y, height, color) {
   box(view.left, y, view.right - view.left, height, color);
 }
@@ -991,17 +991,21 @@ function drawSkyline(base, step, low, high, color, seed) {
 }
 
 // ----- 宇宙の部品 -----
+const HOME_LABELS = {
+  23: ['地球', '120,190,255'], 24: ['地球', '150,210,255'], 25: ['地球', '120,190,255'], 26: ['地球', '120,190,255'], 27: ['太陽', '255,244,190']
+};
 const HOME_DOT = { x: 320, y: 172 };  // 遠くに小さく見える地球（最後の場所では太陽）
-function drawStars(top = '#05060f', bottom = '#141736') {
-  drawSky(top, bottom);
-  across(24, (x, i) => {
+// dx, dy: 星をずらす量（はみ出した分は反対側から出す）
+function drawStars(dx = 0, dy = 0, alpha = 1) {
+  const height = view.bottom - view.top;
+  for (let i = Math.floor((view.left - dx) / 24) - 1; i * 24 + dx <= view.right; i++) {
     for (let n = 0; n < 5; n++) {
-      const seed = i * 5 + n, y = view.top + noise(seed + 300) * (view.bottom - view.top);
+      const seed = i * 5 + n, y = noise(seed + 300) * height + dy;
       const size = 0.8 + noise(seed + 500) * 1.6;
       const blink = 0.45 + 0.4 * noise(seed + 700) + 0.15 * Math.sin(game.clock * 2 + seed);
-      box(x + noise(seed + 100) * 24, y, size, size, `rgba(255,255,255,${blink})`);
+      box(i * 24 + dx + noise(seed + 100) * 24, view.top + ((y % height) + height) % height, size, size, `rgba(255,255,255,${blink * alpha})`);
     }
-  });
+  }
 }
 // 円の中だけに描く
 function inDisc(x, y, r, color, drawInside) {
@@ -1026,9 +1030,13 @@ function shadeBall(x, y, r) {
   fill.addColorStop(1, 'rgba(0,0,10,.55)');
   disc(x, y, r, fill);
 }
-function drawEarth(x, y, r) {
+// spin: 模様の回転（ラジアン）
+function drawEarth(x, y, r, spin = 0) {
   drawGlow(x, y, r * 0.9, r * 1.2, '110,190,255');
   inDisc(x, y, r, '#2277cc', () => {
+    g.translate(x, y);
+    g.rotate(spin);
+    g.translate(-x, -y);
     for (const [dx, dy, w, h] of [[-0.45, -0.35, 0.42, 0.3], [-0.3, 0.3, 0.2, 0.38], [0.35, -0.3, 0.45, 0.26], [0.3, 0.12, 0.24, 0.34], [0.7, 0.45, 0.2, 0.14]]) {
       disc(x + dx * r, y + dy * r, w * r, '#4fae5d', h * r);
     }
@@ -1066,9 +1074,6 @@ const SCENES = {
   // ここから5つは、体育館の近所にある架空の町。看板には一般的な言葉だけを使う
   // 校庭
   5() {
-    drawSky('#3f8fd6', '#dcf1fa');
-    drawCloud(60, 180, 30);
-    drawCloud(250, 150, 22);
     across(40, (x, i) => disc(x + noise(i) * 14, 440, 30, i % 2 ? '#5fa35c' : '#4c8f52', 26 + noise(i + 5) * 10));
     // 時計のある校舎
     box(152, 306, 270, 146, '#f3e8d0');
@@ -1100,9 +1105,6 @@ const SCENES = {
   },
   // 公民館
   6() {
-    drawSky('#5aa7dc', '#eef6ec');
-    drawCloud(90, 200, 32);
-    drawCloud(300, 170, 24);
     // 近所の家
     across(64, (x, i) => {
       const h = 26 + noise(i + 12) * 16;
@@ -1144,8 +1146,6 @@ const SCENES = {
   },
   // 商店街
   7() {
-    drawSky('#4c97d4', '#fbe9cf', 400);
-    drawCloud(200, 170, 26);
     const shops = [
       ['パン', '#c8643c', '#fbe3c0', '#d99a4e'], ['花', '#c65a86', '#fde8ee', '#ef7fa4'], ['やおや', '#3f8f55', '#eaf5dc', '#e8553c'],
       ['本', '#3b6ca8', '#e4edf7', '#8a6bb0'], ['さかな', '#2f8a9c', '#e0f3f4', '#7fa9c4']
@@ -1194,7 +1194,6 @@ const SCENES = {
   },
   // 駅前
   8() {
-    drawSky('#3c7cc0', '#e6eff2');
     drawCloud(64, 170, 28);
     drawSkyline(466, 40, 90, 190, '#a9bfd0', 44);
     drawSkyline(466, 32, 60, 130, '#8ba6ba', 52);
@@ -1243,7 +1242,6 @@ const SCENES = {
   },
   // 河川敷
   9() {
-    drawSky('#46589e', '#ffc27a', 400);
     disc(222, 232, 44, 'rgba(255,236,180,.3)');
     disc(222, 232, 28, '#fff0c0');
     drawCloud(70, 200, 30, 'rgba(255,205,180,.65)');
@@ -1289,7 +1287,6 @@ const SCENES = {
   },
   // 東京スカイツリー
   10() {
-    drawSky('#2f6fb5', '#cfe8f3');
     drawCloud(70, 190, 34);
     drawCloud(310, 160, 26);
     drawSkyline(466, 26, 30, 80, '#9dbccf', 5);
@@ -1312,7 +1309,6 @@ const SCENES = {
   },
   // 横浜
   11() {
-    drawSky('#233a78', '#f4ab74', 420);
     disc(70, 380, 26, '#ffe0a3');
     drawSkyline(408, 24, 10, 46, '#5b5f8c', 9);
     shape('#c9cfe0', [158, 408], [162, 236], [168, 222], [190, 222], [196, 236], [200, 408]);
@@ -1344,7 +1340,6 @@ const SCENES = {
   },
   // 富士山（山頂）
   12() {
-    drawSky('#234f97', '#ffd9b0', 430);
     disc(258, 372, 30, '#fff1c9');
     disc(258, 372, 46, 'rgba(255,241,201,.3)');
     across(70, (x, i) => drawCloud(x + noise(i) * 30, 418 + noise(i + 8) * 14, 44, '#dfe7f4'));
@@ -1368,7 +1363,6 @@ const SCENES = {
   },
   // 大阪（城）
   13() {
-    drawSky('#2f74c8', '#d5edf8');
     drawCloud(300, 190, 28);
     drawCloud(60, 220, 30);
     drawSkyline(446, 30, 14, 50, '#a9c6d8', 14);
@@ -1393,7 +1387,6 @@ const SCENES = {
   },
   // 沖縄
   14() {
-    drawSky('#1287d2', '#c4f1f4', 390);
     disc(60, 170, 24, '#fff6c9');
     [[250, 350, 60], [205, 366, 40], [300, 362, 46], [262, 310, 40], [240, 280, 26]].forEach(([x, y, r]) => disc(x, y, r, '#ffffff', r * 0.72));
     band(380, 26, '#0d86b4');
@@ -1435,7 +1428,6 @@ const SCENES = {
   },
   // 台湾
   15() {
-    drawSky('#2a1d5e', '#f28d6d', 440);
     shape('#4b3a72', [view.left, 446], [view.left, 390], [20, 366], [90, 404], [150, 380], [220, 410], [330, 372], [view.right, 400], [view.right, 446]);
     drawSkyline(466, 28, 20, 62, '#3a2d5f', 31);
     // 段を重ねた高層ビル
@@ -1464,7 +1456,6 @@ const SCENES = {
   },
   // タイ
   16() {
-    drawSky('#d9772f', '#ffe7ad', 440);
     disc(80, 330, 34, '#fff3cf');
     across(48, (x, i) => disc(x, 452, 34, '#6f8a45', 20 + noise(i) * 14));
     const chedi = (x, base, k) => {
@@ -1506,7 +1497,6 @@ const SCENES = {
   },
   // インド
   17() {
-    drawSky('#c9676f', '#fdebd2', 430);
     disc(66, 300, 28, '#fff2d8');
     across(40, (x, i) => disc(x, 440, 26, '#5f8a57', 14 + noise(i) * 10));
     const marble = '#fffaf0', shadeColor = '#e2d5c4';
@@ -1550,7 +1540,6 @@ const SCENES = {
   },
   // フランス
   18() {
-    drawSky('#3a66b0', '#f8dcc9');
     drawCloud(74, 210, 30, 'rgba(255,255,255,.7)');
     drawCloud(312, 170, 24, 'rgba(255,255,255,.7)');
     across(44, (x, i) => {
@@ -1585,7 +1574,6 @@ const SCENES = {
   },
   // ニューヨーク
   19() {
-    drawSky('#0c1638', '#5a5f9c');
     disc(80, 180, 18, '#f7f0d2');
     const tower = (x, w, top, color, seed) => {
       box(x, top, w, 470 - top, color);
@@ -1622,7 +1610,6 @@ const SCENES = {
   },
   // ブラジル
   20() {
-    drawSky('#1a7fc6', '#ffe3a6', 430);
     disc(74, 360, 28, '#fff3c4');
     g.fillStyle = '#5b8f7a';  // 海から突き出た岩山
     g.beginPath();
@@ -1662,8 +1649,6 @@ const SCENES = {
   },
   // 宇宙（静止衛星）
   21() {
-    drawStars();
-    drawEarth(262, 366, 88);
     // 足場になる人工衛星
     for (const [x, w] of [[view.left, 24 - view.left], [196, view.right - 196]]) {
       box(x, 474, w, 90, '#1f3f8f');
@@ -1680,8 +1665,6 @@ const SCENES = {
   },
   // 月
   22() {
-    drawStars('#020308', '#0d1020');
-    drawEarth(300, 166, 27);
     shape('#6d7078', [view.left, 470], [view.left, 436], [-40, 420], [30, 446], [90, 428], [170, 450], [250, 426], [330, 444], [view.right, 422], [view.right, 470]);
     // 着陸船
     strokes('#c9ced8', 4, [212, 434, 196, 464], [262, 434, 278, 464]);
@@ -1698,7 +1681,6 @@ const SCENES = {
   },
   // 火星（近くの衛星から）
   23() {
-    drawStars('#0a0508', '#2a1218');
     const x = 226, y = 348, r = 106;
     drawGlow(x, y, r * 0.9, r * 1.25, '255,140,90');
     inDisc(x, y, r, '#d2603a', () => {
@@ -1708,13 +1690,11 @@ const SCENES = {
       disc(x, y - r, r * 0.42, '#fff3ea', r * 0.13);
     });
     shadeBall(x, y, r);
-    drawHomeDot('地球', '120,190,255');
     drawRock('#6b5a55', '#9a837a');
     for (const [cx, cy, cr] of [[20, 480, 17], [190, 482, 20], [310, 482, 14], [120, 560, 36]]) drawCrater(cx, cy, cr, '#4d403d', '#87736b');
   },
   // 太陽の近く
   24() {
-    drawStars('#1c0503', '#7a2408');
     const x = 240, y = 372;
     drawGlow(x, y, 90, 260, '255,150,40');
     for (let i = 0; i < 14; i++) {  // 炎
@@ -1726,7 +1706,6 @@ const SCENES = {
     disc(x, y, 98, '#ffd65a');
     disc(x - 14, y - 12, 68, '#ffeb9c');
     for (const [dx, dy, r] of [[46, -40, 7], [62, 22, 5], [-66, 38, 6]]) disc(x + dx, y + dy, r, '#e88a1a', r * 0.7);
-    drawHomeDot('地球', '150,210,255');
     // 熱に耐える足場
     box(-30, 466, 290, 16, '#f2f4f8');
     box(-30, 466, 290, 4, '#ffffff');
@@ -1737,7 +1716,6 @@ const SCENES = {
   },
   // 木星（近くの氷の衛星から）
   25() {
-    drawStars('#080711', '#221c33');
     const x = 230, y = 330, r = 124;
     inDisc(x, y, r, '#e6c79c', () => {
       [[-0.86, 0.14, '#b98a62'], [-0.6, 0.1, '#f4e2c4'], [-0.42, 0.2, '#b5744a'], [-0.14, 0.1, '#f7ead2'], [0.02, 0.16, '#c98f63'],
@@ -1754,13 +1732,11 @@ const SCENES = {
       disc(x + 38, y + 38, 10, '#e07a54', 5);
     });
     shadeBall(x, y, r);
-    drawHomeDot('地球', '120,190,255');
     drawRock('#b9cfdd', '#eef8ff');
     strokes('#a4694f', 2, [-40, 480, 60, 496], [40, 478, 150, 486], [170, 476, 300, 494], [20, 540, 190, 560], [120, 600, 330, 570], [230, 478, 210, 640]);
   },
   // 海王星（近くの衛星から）
   26() {
-    drawStars('#02040f', '#0b1a44');
     const x = 230, y = 334, r = 104;
     drawGlow(x, y, r * 0.9, r * 1.22, '80,140,255');
     g.strokeStyle = 'rgba(190,215,255,.35)';
@@ -1778,14 +1754,12 @@ const SCENES = {
     g.ellipse(x, y, r * 1.55, r * 0.26, -0.28, 0, Math.PI);
     g.stroke();
     shadeBall(x, y, r);
-    drawHomeDot('地球', '120,190,255');
     drawRock('#8f9fc4', '#d5e0f7');
     for (const px of [-10, 186, 302]) shape('#b9c8ea', [px, 468], [px + 8, 446], [px + 15, 456], [px + 22, 440], [px + 32, 468]);
     for (const [cx, cy, cr] of [[40, 482, 14], [250, 484, 18], [150, 570, 34]]) drawCrater(cx, cy, cr, '#6f7fa6', '#aebcde');
   },
   // 太陽系の外（隣の恒星）
   27() {
-    drawStars('#0a0418', '#4a1c5c');
     drawGlow(210, 196, 14, 74, '255,226,140');
     disc(210, 196, 19, '#fff3c0');
     drawGlow(256, 232, 9, 48, '255,176,96');
@@ -1793,7 +1767,6 @@ const SCENES = {
     drawGlow(236, 386, 48, 128, '255,80,60');
     disc(236, 386, 54, '#ff5b41');
     disc(228, 378, 38, '#ff8160');
-    drawHomeDot('太陽', '255,244,190');
     shape('#2b1244', [view.left, 470], [view.left, 420], [-40, 390], [20, 440], [80, 416], [150, 452], [220, 436], [290, 404], [340, 440], [view.right, 410], [view.right, 470]);
     drawRock('#4b2a6e', '#8a5bb8');
     for (const [px, h, color] of [[4, 50, '#4fe0d0'], [20, 32, '#8af5e6'], [176, 30, '#ff7ad1'], [190, 52, '#ffa6e0'], [206, 24, '#ff7ad1'], [300, 40, '#4fe0d0']]) {
@@ -1805,62 +1778,496 @@ const SCENES = {
 // 宇宙では、地球（または太陽）が見える方向を矢印で指す
 function goalAngle(k) {
   if (k < SPACE_START) return 0;
-  const target = k === SPACE_START ? { x: 262, y: 366 } : k === MOON_PLACE ? { x: 300, y: 166 } : HOME_DOT;
+  const target = EARTH_START[k] || HOME_DOT;
   return Math.atan2(target.y - GOAL_ARROW.y, target.x - GOAL_ARROW.x);
 }
 
-// ボールが飛んでいる途中の空、または宇宙
-function drawTravel() {
-  const width = view.right - view.left + 240;
-  if (game.place >= SPACE_START) {
-    drawStars();
-    for (let i = 0; i < 26; i++) {
-      const x = noise(i + 1) * width - game.clock * (700 + noise(i + 30) * 900);
-      box(view.left - 120 + ((x % width) + width) % width, view.top + noise(i + 50) * (view.bottom - view.top), 40 + noise(i + 70) * 70, 2, 'rgba(200,220,255,.55)');
-    }
-    drawEarth(262, 398, 74);
-    return;
-  }
-  drawSky('#1f6fc4', '#b9e2f7', 640);
-  for (let i = 0; i < 12; i++) {
-    const x = noise(i + 1) * width - game.clock * (500 + noise(i + 30) * 400);
-    drawCloud(view.left - 120 + ((x % width) + width) % width, 90 + noise(i + 50) * 400, 26 + noise(i + 70) * 30);
-  }
-}
-// 景色を横に並べ、position 番目（小数なら途中）を映す
-function drawPanels(position, panels) {
-  const width = view.right - view.left;
-  panels.forEach((drawPanel, i) => {
-    const dx = (i - position) * width;
-    if (Math.abs(dx) >= width) return;
-    g.save();
-    g.beginPath();
-    g.rect(view.left + dx - 0.5, view.top, width + 1, view.bottom - view.top);
-    g.clip();
-    g.translate(dx, 0);
-    drawPanel();
-    g.restore();
-  });
-}
-// 遠くから打ったボールの画面上の位置。リングに届いた後は shotPosition と同じ
-function farShotPosition(t) {
-  const { flight, result, launch } = game;
-  const start = { x: launch.x + SCENE_X - PLAYER.x, y: launch.y }, middle = { x: 185, y: 185 };
-  const u = t / flight;
-  if (u >= 1) return shotPosition(t, flight, result, start, 1);
-  if (u < 0.35) {
-    const v = u / 0.35, e = 1 - (1 - v) ** 2;
-    return { x: start.x + (middle.x - start.x) * e, y: start.y + (middle.y - start.y) * e - 120 * v * (1 - v) };
-  }
-  if (u < 0.62) return { x: middle.x, y: middle.y + Math.sin((u - 0.35) / 0.27 * Math.PI * 2) * 7 };
-  const v = (u - 0.62) / 0.38, goal = SHOT_PATHS[result];
-  return { x: middle.x + (goal.x - middle.x) * v ** 1.3, y: middle.y + (goal.y - middle.y) * v - 200 * v * (1 - v) };
-}
 function drawTrail({ x, y }, strength) {
   if (strength <= 0) return;
   g.lineCap = 'round';
   strokes(`rgba(255,255,255,${0.7 * strength})`, 3, [x - 24, y - 8, x - 70, y - 8], [x - 26, y + 1, x - 96, y + 1], [x - 24, y + 10, x - 62, y + 10]);
   g.lineCap = 'butt';
+}
+
+// ----- 外から打った時のカメラ -----
+// 打つ場所、空、東京の町、体育館をつながった1つの世界とみなし、1台のカメラで追う。
+// u は 0（打つ場所）〜 1（リング）。成功後の移動では、同じ道を 1 から 0 へ戻る
+const SKIES = {  // 場所の空の色 [上, 下, 地平線の高さ（省略時は 460）]
+  5: ['#3f8fd6', '#dcf1fa'],  // 校庭
+  6: ['#5aa7dc', '#eef6ec'],  // 公民館
+  7: ['#4c97d4', '#fbe9cf', 400],  // 商店街
+  8: ['#3c7cc0', '#e6eff2'],  // 駅前
+  9: ['#46589e', '#ffc27a', 400],  // 河川敷
+  10: ['#2f6fb5', '#cfe8f3'],  // 東京スカイツリー
+  11: ['#233a78', '#f4ab74', 420],  // 横浜
+  12: ['#234f97', '#ffd9b0', 430],  // 富士山
+  13: ['#2f74c8', '#d5edf8'],  // 大阪
+  14: ['#1287d2', '#c4f1f4', 390],  // 沖縄
+  15: ['#2a1d5e', '#f28d6d', 440],  // 台湾
+  16: ['#d9772f', '#ffe7ad', 440],  // タイ
+  17: ['#c9676f', '#fdebd2', 430],  // インド
+  18: ['#3a66b0', '#f8dcc9'],  // フランス
+  19: ['#0c1638', '#5a5f9c'],  // ニューヨーク
+  20: ['#1a7fc6', '#ffe3a6', 430],  // ブラジル
+  21: ['#05060f', '#141736'],  // 静止衛星
+  22: ['#020308', '#0d1020'],  // 月
+  23: ['#0a0508', '#2a1218'],  // 火星
+  24: ['#1c0503', '#7a2408'],  // 太陽の近く
+  25: ['#080711', '#221c33'],  // 木星
+  26: ['#02040f', '#0b1a44'],  // 海王星
+  27: ['#0a0418', '#4a1c5c']   // 太陽系の外
+};
+// 雲まで上がらない場所の雲。建物と一緒に沈まないよう、空に描く
+const HIGH_CLOUDS = { 5: [[60, 180, 30], [250, 150, 22]], 6: [[90, 200, 32], [300, 170, 24]], 7: [[200, 170, 26]] };
+const TOKYO_SKY = ['#2f6fb5', '#cfe8f3'];
+const DEEP_SPACE = ['#05060f', '#141736'];
+const isLow = (k) => k < 8;  // 雲まで上がらず、町の上を越える場所
+// 体育館の外側と町。座標は体育館の中と同じ。斜め上から見た絵で、y が小さいほど奥にある
+const ARENA = { left: -1000, right: 1400, back: -620, cut: -554, eave: -260, base: 900, hatch: [90, 330] };
+const HATCH = { x: 210, y: ARENA.cut };  // 天窓の中央。町を映すカメラは、ここを基準にする
+const TOWN_HORIZON = -6200;
+// カメラの道筋 [u, 値]。値の間は、行き過ぎのない滑らかな曲線でつなぐ。
+// u = 0.6 から先（学校の上空からリングまで）は、どの場所でも同じ
+// lift: 打つ場所の景色が下へ沈む量、height: 雲に対する高さ、travel: 横に進んだ距離
+// hatchX, hatchY: 天窓の画面上の位置（体育館と校舎が、バーとシュートボタンに隠れない高さ）、zoom: 町の倍率
+// pace: 飛んでいる秒数 → u
+const PACE_END = 0.2 / 0.44;  // リングに届く時に、u が1秒あたりに進む量
+const SPACE_HEIGHT = 4000;    // 宇宙にいる間の、雲に対する高さ
+const paths = {};
+function flightPath(k) {
+  return paths[k] || (paths[k] = createPath(k));
+}
+function createPath(k) {
+  const flight = flightSeconds(k), left = (rest) => flight - rest;
+  const approach = [[left(1.59), 0.56], [left(1.08), 0.64], [left(0.74), 0.72], [left(0.44), 0.8], [flight, 1], [flight + 0.1 / PACE_END, 1.1]];
+  const hatchX = [[0.6, 262], [0.7, 236], [0.8, 200], [1, HATCH.x], [1.1, HATCH.x]];
+  const hatchY = [[0.6, 368], [0.7, 328], [0.8, 310], [0.89, -180], [1, HATCH.y], [1.1, HATCH.y]];
+  const zoom = [[0.6, 0.075], [0.7, 0.21], [0.8, 0.65], [0.89, 0.95], [1, 1], [1.1, 1]];
+  const log = (keys) => keys.map(([u, z]) => [u, Math.log(z)]);
+  if (isLow(k)) {
+    const peak = 500 + 50 * (k - 5);
+    const height = [[-0.1, 0], [0, 0], [0.08, 80], [0.22, 330], [0.4, peak], [0.56, peak * 0.9], [0.8, 0], [1.1, 0]];
+    return {
+      sceneUntil: 0.4, townFrom: 0, horizonAt: [0.04, 0.2], tokyoAt: [0.05, 0.35],
+      lift: height, height, travel: [[-0.1, 0], [0, 0], [0.4, 500], [0.8, 900], [1.1, 900]],
+      hatchX: [[-0.1, 640], [0, 640], [0.2, 540], [0.42, 320], ...hatchX],
+      hatchY: [[-0.1, 850], [0, 850], [0.08, 785], [0.2, 610], [0.4, 450], ...hatchY],
+      zoom: log([[-0.1, 0.058], [0, 0.058], [0.35, 0.05], ...zoom]),
+      pace: [[0, 0], [0.2, 0.08], [left(1.59) * 0.68, 0.25], ...approach]
+    };
+  }
+  const town = flight - 1.82;  // 雲の間から町が見えてくるまでの秒数
+  const path = {
+    sceneUntil: 0.38, townFrom: 0.46, horizonAt: [0.46, 0.12], tokyoAt: [0.37, 0.2],
+    hatchX: [[0.36, 270], [0.46, 268], ...hatchX],
+    hatchY: [[0.36, 2000], [0.46, 1200], [0.52, 530], ...hatchY],
+    zoom: log([[0.36, 0.028], [0.46, 0.03], [0.52, 0.04], ...zoom])
+  };
+  if (k >= SPACE_START) {
+    return {
+      ...path, sceneUntil: 0.22, tokyoAt: [0.31, 0.12],
+      lift: [[-0.1, 0], [0, 0], [0.06, 90], [0.12, 560], [0.22, 1300], [1.1, 1300]],
+      height: [[0, SPACE_HEIGHT], [0.28, SPACE_HEIGHT], [0.36, 2500], [0.43, 1680], [0.53, 1150], [0.61, 650], [0.78, 0], [1.1, 0]],
+      travel: [[-0.1, 0], [0, 0], [0.12, 100], [0.3, 1000], [0.44, 1750], [0.56, 2150], [0.8, 2350], [1.1, 2350]],
+      pace: [[0, 0], [0.2, 0.06], [0.55, 0.12], [1.55, 0.3], [2.05, 0.42], [town, 0.52], ...approach]
+    };
+  }
+  const rise = Math.min(0.76, town * 0.6), fall = Math.min(0.29, town * 0.22);
+  const peak = Math.min(1690, 1650 + 30 * (k - 13));
+  const cruise = 420 + 1750 * (town - rise - fall);  // 雲の上を横切る距離。長く飛ぶほど遠くへ進む
+  const height = [[-0.1, 0], [0, 0], [0.1, 90], [0.19, 560], [0.28, 1150], [0.34, peak - 90], [0.39, peak], [0.45, peak - 90], [0.53, 1150], [0.61, 650], [0.78, 0], [1.1, 0]];
+  return {
+    ...path, lift: height, height,
+    travel: [[-0.1, 0], [0, 0], [0.2, 130], [0.31, 420], [0.44, cruise], [0.56, cruise + 400], [0.8, cruise + 600], [1.1, cruise + 600]],
+    pace: [[0, 0], [rise, 0.33], [town - fall, 0.44], [town, 0.52], ...approach]
+  };
+}
+function track(keys, u) {
+  const slope = (i) => (keys[i + 1][1] - keys[i][1]) / (keys[i + 1][0] - keys[i][0]);
+  const tangent = (i) => {
+    if (i === 0) return slope(0);
+    if (i === keys.length - 1) return slope(i - 1);
+    const a = slope(i - 1), b = slope(i);
+    return a * b <= 0 ? 0 : 2 * a * b / (a + b);
+  };
+  let i = 0;
+  while (i < keys.length - 2 && u > keys[i + 1][0]) i++;
+  const [u0, a] = keys[i], [u1, b] = keys[i + 1], length = u1 - u0;
+  const t = Math.min(1, Math.max(0, (u - u0) / length)), t2 = t * t, t3 = t2 * t;
+  return a * (2 * t3 - 3 * t2 + 1) + b * (3 * t2 - 2 * t3) + (tangent(i) * (t3 - 2 * t2 + t) + tangent(i + 1) * (t3 - t2)) * length;
+}
+function flightCamera(k, u) {
+  const path = flightPath(k);
+  return {
+    lift: track(path.lift, u), height: track(path.height, u), travel: track(path.travel, u),
+    hatch: { x: track(path.hatchX, u), y: track(path.hatchY, u) }, zoom: Math.exp(track(path.zoom, u))
+  };
+}
+function mixColor(a, b, t) {
+  const part = (hex, i) => parseInt(hex.slice(i, i + 2), 16);
+  return `#${[1, 3, 5].map((i) => Math.round(part(a, i) + (part(b, i) - part(a, i)) * t).toString(16).padStart(2, '0')).join('')}`;
+}
+function brightness(hex) {
+  const part = (i) => parseInt(hex.slice(i, i + 2), 16) / 255;
+  return part(1) * 0.3 + part(3) * 0.59 + part(5) * 0.11;
+}
+// 世界の点 (wx, wy) が画面の (sx, sy) に来るよう拡大縮小して描く。描く間は、view も世界の座標にする
+function withCamera(sx, sy, wx, wy, zoom, drawInside) {
+  const { left, right, top, bottom } = view;
+  g.save();
+  g.translate(sx, sy);
+  g.scale(zoom, zoom);
+  g.translate(-wx, -wy);
+  view.left = wx + (left - sx) / zoom;
+  view.right = wx + (right - sx) / zoom;
+  view.top = wy + (top - sy) / zoom;
+  view.bottom = wy + (bottom - sy) / zoom;
+  drawInside();
+  Object.assign(view, { left, right, top, bottom });
+  g.restore();
+}
+function paintSky([top, bottom, horizon = 460], base = horizon) {
+  const fill = g.createLinearGradient(0, base - horizon, 0, base);
+  fill.addColorStop(0, top);
+  fill.addColorStop(1, bottom);
+  box(view.left, view.top, view.right - view.left, view.bottom - view.top, fill);
+}
+// 場所の景色全体
+function drawScene(k) {
+  paintSky(SKIES[k]);
+  if (k >= SPACE_START) drawSpaceSky(k, 0, 0, 0);
+  for (const [x, y, size] of HIGH_CLOUDS[k] || []) drawCloud(x, y, size);
+  SCENES[k]();
+}
+// 宇宙の星と、近づいてくる地球
+const EARTH_START = { [SPACE_START]: { x: 262, y: 366, r: 88 }, [MOON_PLACE]: { x: 300, y: 166, r: 27 } };
+function drawSpaceSky(k, u, dx, dy) {
+  drawStars(dx, dy, 1 - ease((u - 0.3) / 0.08));
+  const { x, y, r } = EARTH_START[k] || { ...HOME_DOT, r: 3.5 }, isDot = !EARTH_START[k], isLast = k === LAST_PLACE;
+  if (isLast && u > 0 && u < 0.3) {  // 太陽の横を通り過ぎる
+    const size = Math.exp(track([[0, Math.log(3.5)], [0.1, Math.log(20)], [0.2, Math.log(80)], [0.3, Math.log(170)]], u));
+    const sunX = track([[0, x], [0.1, 256], [0.2, -90], [0.3, -1400]], u), sunY = track([[0, y], [0.1, 236], [0.2, 340], [0.3, 520]], u);
+    drawGlow(sunX, sunY, size * 0.6, size * 2.4, '255,214,110');
+    disc(sunX, sunY, size, '#fff0b8');
+  }
+  // 大気圏に入ると地球の丸みが地平線のように広がり、空の色に溶ける
+  const appear = isDot ? ease((u - (isLast ? 0.1 : 0.01)) / 0.07) : 1, alpha = appear * (1 - ease((u - 0.35) / 0.08));
+  if (alpha > 0) {
+    const size = Math.exp(track([[0, Math.log(isLast ? 1 : r)], [0.15, Math.log(isLast ? 5 : Math.max(20, r * 1.15))], [0.3, Math.log(210)], [0.36, Math.log(700)], [0.43, Math.log(2500)]], u));
+    const top = track([[0, y - r], [0.15, (y - r + 210) / 2], [0.3, 200], [0.36, 360], [0.43, 470]], u);
+    g.save();
+    g.globalAlpha = alpha;
+    drawEarth(track([[0, x], [0.15, (x + 210) / 2], [0.3, 196], [0.43, 180]], u), top + size, size, -1.25 * ease(u / 0.36));
+    g.restore();
+  }
+  if (isDot && u < 0.08) {
+    g.save();
+    g.globalAlpha = 1 - ease(u / 0.08);
+    drawHomeDot(...HOME_LABELS[k]);
+    g.restore();
+  }
+}
+// 高さ around のあたりに雲を並べる。depth: 近さ（1 で打つ場所の建物と同じ速さで動く）
+function drawCloudLayer(camera, { around, spread, depth, step, size, color, seed }) {
+  const shift = camera.travel * depth, margin = size * 3;
+  const middle = 320 + (camera.height - around) * depth;
+  if (middle + spread + margin < view.top || middle - spread - margin > view.bottom) return;
+  for (let i = Math.floor((view.left - margin + shift) / step); i * step < view.right + margin + shift; i++) {
+    drawCloud(i * step - shift + noise(i + seed) * step, middle + (noise(i * 3 + seed) * 2 - 1) * spread, size * (0.65 + noise(i * 5 + seed) * 0.7), color);
+  }
+}
+
+// ----- 東京の町と、体育館の外側 -----
+const TOWN_COLORS = [['#e9e2d4', '#8a94a3'], ['#d3dbe2', '#6f8296'], ['#e8d3c2', '#9a7868'], ['#c9d3cf', '#7d8f88'], ['#f1ece2', '#a5a9b0'], ['#b9c6d4', '#5f7389']];
+// 奥から手前へ並ぶ建物の列。row が大きいほど奥で、小さく見える
+function drawTownRow(row, zoom) {
+  const scale = 0.91 ** row, y = TOWN_HORIZON + (ARENA.base - TOWN_HORIZON) * scale;
+  const detail = Math.min(1, (scale * zoom - 0.03) / 0.04);  // 近づくほど、窓や道路をはっきりさせる
+  if (y < view.top || y - 1000 * scale > view.bottom) return;
+  if (detail > 0) band(y + 40 * scale, 150 * scale, `rgba(141,149,156,${detail})`);  // 道路
+  const pitch = 460 * scale;
+  for (let i = Math.floor(view.left / pitch) - 1; i * pitch < view.right; i++) {
+    const seed = i * 3.7 + row * 57, x = (i + noise(seed) * 0.15) * pitch;
+    if (y > -2500 && y < 1900 && x > -4150 && x < 1950) continue;  // 学校の敷地
+    const kind = noise(seed + 1);
+    if (kind < 0.16) {
+      if (detail <= 0) {  // 遠くの木は、軽くするため四角で描く
+        box(x + 20 * scale, y - 140 * scale, 400 * scale, 140 * scale, '#69a267');
+        continue;
+      }
+      for (let n = 0; n < 3; n++) disc(x + (80 + n * 130) * scale, y - 70 * scale, 100 * scale, n % 2 ? '#5f9a62' : '#73ab6c', 85 * scale);
+      continue;
+    }
+    const [wall, roof] = TOWN_COLORS[Math.floor(noise(seed + 2) * TOWN_COLORS.length)];
+    const w = (300 + noise(seed + 3) * 130) * scale, h = (190 + noise(seed + 4) ** 3 * 640) * scale, depth = 190 * scale;
+    box(x, y - h - depth, w, depth + 1, roof);
+    box(x, y - h, w, h, wall);
+    if (detail <= 0) continue;
+    box(x + w * 0.8, y - h, w * 0.2, h, `rgba(40,55,80,${0.12 * detail})`);
+    for (let wy = 40; wy < h / scale - 50; wy += 85) box(x + w * 0.1, y - h + wy * scale, w * 0.62, 34 * scale, `rgba(70,105,135,${0.55 * detail})`);
+  }
+}
+// 体育館のある学校。校舎、校庭、プール
+function drawSchool() {
+  shape('#d9ba8b', [-3560, -2480], [1720, -2480], [1980, 1500], [-3960, 1500]);
+  // 校庭のトラックと、走る人
+  const x = -900, y = -1560;
+  disc(x, y, 1750, '#f7efe0', 640);
+  disc(x, y, 1720, '#c9764f', 618);
+  g.strokeStyle = 'rgba(255,255,255,.8)';
+  g.lineWidth = 14;
+  for (const lane of [0.92, 0.84]) {
+    g.beginPath();
+    g.ellipse(x, y, 1720 * lane, 618 * lane, 0, 0, Math.PI * 2);
+    g.stroke();
+  }
+  disc(x, y, 1310, '#f7efe0', 470);
+  disc(x, y, 1290, '#8dbb6b', 456);
+  for (let i = 0; i < 9; i++) {
+    const angle = -game.clock * 0.35 + i * 0.7 + noise(i) * 0.4, lane = 0.82 + noise(i + 4) * 0.1;
+    const px = x + Math.cos(angle) * 1720 * lane, py = y + Math.sin(angle) * 618 * lane;
+    const hop = Math.abs(Math.sin(game.clock * 9 + i * 2)) * 14;
+    disc(px, py, 42, 'rgba(60,30,20,.25)', 14);
+    box(px - 16, py - 50 - hop, 32, 48, '#33415e');
+    box(px - 26, py - 112 - hop, 52, 66, i % 2 ? '#ffffff' : '#f3c33c');
+    disc(px, py - 134 - hop, 27, '#d79a6c');
+  }
+  // プール
+  box(960, -1900, 720, 560, '#eef3f4');
+  box(1020, -1850, 600, 460, '#45b4dc');
+  for (let i = 1; i < 5; i++) box(1020, -1850 + i * 92, 600, 9, 'rgba(255,255,255,.75)');
+  // まわりの木
+  for (let i = 0; i < 27; i++) disc(-3500 + i * 196 + noise(i) * 50, -2440, 118, i % 2 ? '#4f8f52' : '#62a25d', 100);
+  for (let i = 0; i < 18; i++) {
+    const down = i * 222, slant = down * 0.075;
+    disc(-3600 - slant * 1.3, -2330 + down, 112, i % 2 ? '#62a25d' : '#4f8f52', 98);
+    disc(1760 + slant, -2330 + down, 112, i % 2 ? '#4f8f52' : '#62a25d', 98);
+  }
+  // 校舎と、体育館への渡り廊下
+  box(-1480, 330, 500, 90, '#8a94a3');
+  for (const px of [-1420, -1260, -1100]) box(px, 420, 22, 180, '#c3cad2');
+  box(-3480, -640, 2000, 330, '#a9b1ba');
+  box(-3480, -310, 2000, 910, '#f3e8d0');
+  box(-3500, -330, 2040, 44, '#b9a88a');
+  for (let row = 0; row < 3; row++) {
+    for (let i = 0; i < 9; i++) {
+      if (i === 4) continue;
+      box(-3410 + i * 213, -190 + row * 260, 160, 140, '#7fb2d0');
+      box(-3336 + i * 213, -190 + row * 260, 12, 140, '#f3e8d0');
+    }
+  }
+  box(-2650, -720, 340, 1320, '#fbf3e0');
+  box(-2680, -760, 400, 50, '#b9a88a');
+  disc(-2480, -480, 118, '#8a7a5e');
+  disc(-2480, -480, 98, '#ffffff');
+  strokes('#2b2f3d', 18, [-2480, -480, -2480, -552], [-2480, -480, -2430, -454]);
+  for (const wy of [-190, 70]) box(-2590, wy, 220, 140, '#7fb2d0');
+  box(-2590, 350, 220, 250, '#5d7f96');
+  for (let i = 0; i < 9; i++) if (i !== 4) disc(-3400 + i * 215, 640, 85, i % 2 ? '#5f9a62' : '#73ab6c', 66);
+}
+function drawTown(zoom) {
+  const width = view.right - view.left, near = ARENA.base - TOWN_HORIZON;
+  const ground = g.createLinearGradient(0, TOWN_HORIZON, 0, ARENA.base);
+  ground.addColorStop(0, TOKYO_SKY[1]);
+  ground.addColorStop(0.35, '#b9c8c4');
+  ground.addColorStop(1, '#a3aaa6');
+  box(view.left, TOWN_HORIZON, width, view.bottom - TOWN_HORIZON, ground);
+  for (let row = 20; row > 0; row--) drawTownRow(row, zoom);
+  // 遠くほど空の色にかすませる
+  const haze = g.createLinearGradient(0, TOWN_HORIZON - 500, 0, TOWN_HORIZON + near * 0.75);
+  haze.addColorStop(0, 'rgba(207,232,243,0)');
+  haze.addColorStop(0.09, 'rgba(207,232,243,.95)');
+  haze.addColorStop(1, 'rgba(207,232,243,0)');
+  box(view.left, TOWN_HORIZON - 500, width, near * 0.75 + 500, haze);
+  drawSchool();
+  shape('rgba(40,40,60,.2)', [ARENA.right, -300], [ARENA.right + 260, -60], [ARENA.right + 260, ARENA.base], [ARENA.right, ARENA.base]);
+}
+// 屋根と手前の壁。中へ入る時に透けさせる
+function drawArenaShell() {
+  const { left, right, back, eave, base, hatch: [a, b] } = ARENA, width = right - left;
+  const roof = '#e06a38';
+  box(left, back, a - left, eave - back, roof);
+  box(b, back, right - b, eave - back, roof);
+  box(a, HATCH.y + 90, b - a, eave - HATCH.y - 90, roof);
+  for (let x = left + 200; x < right; x += 200) if (x < a - 60 || x > b + 60) box(x, back, 8, eave - back, 'rgba(120,40,15,.35)');
+  box(left, eave, width, base - eave, '#f2e9d8');
+  box(left - 20, eave, width + 40, 46, '#b8502a');
+  for (let x = left + 90; x < right - 200; x += 290) {
+    box(x, eave + 130, 200, 190, '#7fb0ca');
+    box(x + 96, eave + 130, 8, 190, '#f2e9d8');
+  }
+  text('TOKYO', HATCH.x, 280, 260, '#3b4a63', 'center', 900);
+  box(HATCH.x - 230, 520, 460, base - 520, '#4d5d74');
+  box(HATCH.x - 6, 520, 12, base - 520, '#f2e9d8');
+  box(left, base - 40, width, 40, '#a89c88');
+}
+// 屋根の奥半分と、開いた天窓。壁が透けた後も残る
+function drawArenaRoof() {
+  const { left, right, back, cut, hatch: [a, b] } = ARENA;
+  for (const [x, w] of [[left, a - left], [b, right - b]]) {
+    box(x, back, w, cut - back, '#e06a38');
+    box(x, cut, w, 30, '#5b6478');
+    box(x, cut, w, 7, '#c9d1de');
+  }
+  box(a, back, b - a, 12, '#e06a38');
+  for (const [x, side] of [[a, -1], [b, 1]]) {
+    shape('rgba(190,228,245,.85)', [x, cut + 6], [x, back + 10], [x + side * 74, back - 92], [x + side * 74, cut - 96]);
+    strokes('#f7fafc', 9, [x, cut + 6, x + side * 74, cut - 96], [x, back + 10, x + side * 74, back - 92], [x + side * 74, back - 92, x + side * 74, cut - 96], [x, back + 6, x, cut + 26]);
+  }
+}
+// 町と体育館。actors: 体育館の中で、ゴールの手前側より奥に描くもの
+function drawTokyo(u, { hatch, zoom }, actors) {
+  const { left, right, back, base } = ARENA;
+  const onScreen = (drawInside) => withCamera(hatch.x, hatch.y, HATCH.x, HATCH.y, zoom, drawInside);
+  let covered = false;
+  onScreen(() => {
+    covered = view.left >= left && view.right <= right && view.top >= HATCH.y + 30;
+    if (!covered) drawTown(zoom);
+  });
+  const shell = 1 - ease((u - 0.7) / 0.11);
+  if (shell < 1) {
+    g.save();
+    g.beginPath();
+    g.rect(hatch.x + (left - HATCH.x) * zoom, hatch.y + (back - HATCH.y) * zoom, (right - left) * zoom,
+      covered ? view.bottom - view.top + 5000 : (base - back) * zoom);
+    g.clip();
+    drawGymScene({ zoom, center: HATCH.x + (W / 2 - hatch.x) / zoom, floor: hatch.y + (PLAYER.y - HATCH.y) * zoom }, actors);
+    g.restore();
+  }
+  onScreen(() => {
+    if (shell < 1) {  // 天井の近くの通路と骨組み。リングに届いた時の画面には入らない高さに置く
+      for (const y of [-440, -310, -190]) {
+        box(left, y, right - left, 9, '#343b52');
+        box(left, y - 34, right - left, 4, '#2a3044');
+        for (let x = left + 40; x < right; x += 80) strokes('#2a3044', 4, [x, y - 34, x + 40, y], [x + 40, y, x + 80, y - 34]);
+      }
+    }
+    if (shell === 1) box(ARENA.hatch[0], back, ARENA.hatch[1] - ARENA.hatch[0], 200, '#14161f');
+    const [a, b] = ARENA.hatch, sun = g.createLinearGradient(0, HATCH.y, 0, 380);
+    const strength = (1 - shell) * (1 - ease((u - 0.82) / 0.16));
+    sun.addColorStop(0, `rgba(215,238,250,${0.42 * strength})`);
+    sun.addColorStop(1, 'rgba(215,238,250,0)');
+    if (strength > 0) shape(sun, [a, HATCH.y], [b, HATCH.y], [b + 150, 380], [a + 50, 380]);
+    if (shell > 0) {
+      g.globalAlpha = shell;
+      drawArenaShell();
+      g.globalAlpha = 1;
+    }
+    if (!covered) drawArenaRoof();
+    if (shell > 0) {  // 体育館より手前の町
+      for (let row = -2; row >= -9; row--) drawTownRow(row, zoom);
+    }
+  });
+}
+// 1画面分。inScene: 打つ場所に、inGym: 体育館の中に、inAir: いちばん手前に描くもの
+function drawFlight(k, u, { inScene, inGym, inAir }) {
+  const camera = flightCamera(k, u), { lift, height, travel, hatch, zoom } = camera, path = flightPath(k);
+  const between = ([from, length]) => ease((u - from) / length), space = k >= SPACE_START;
+  const toTokyo = between(path.tokyoAt), sky = SKIES[k], ownHorizon = sky[2] || 460;
+  const horizon = Math.min(960, Math.max(120, hatch.y + (TOWN_HORIZON - HATCH.y) * zoom));
+  const high = ownHorizon + 500 * ease((space ? 0 : height) / 900), base = high + (horizon - high) * between(path.horizonAt);
+  const own = (i) => (space ? mixColor(sky[i], DEEP_SPACE[i], ease(u / 0.15)) : sky[i]);
+  const colors = [0, 1].map((i) => mixColor(own(i), TOKYO_SKY[i], toTokyo));
+  paintSky([...colors, ownHorizon + (460 - ownHorizon) * toTokyo], base);
+  if (space && u < 0.45) drawSpaceSky(k, u, -travel * 0.1, (lift + height - SPACE_HEIGHT) * 0.05);
+  for (const [x, y, size] of HIGH_CLOUDS[k] || []) drawCloud(x - travel * 0.1, y + height * 0.12, size);
+  // 暗い空では、雲も暗くする
+  const dim = 0.7 * Math.max(0, 0.85 - brightness(colors[1]));
+  const white = mixColor('#ffffff', colors[1], 0.18 + dim), pale = mixColor('#ffffff', colors[1], Math.min(0.85, 0.55 + dim));
+  if (!isLow(k)) {
+    drawCloudLayer(camera, { around: 1500, spread: 150, depth: 0.45, step: 110, size: 34, color: pale, seed: 11 });
+    drawCloudLayer(camera, { around: 1760, spread: 90, depth: 0.75, step: 400, size: 26, color: white, seed: 90 });
+  }
+  if (u >= path.townFrom) drawTokyo(u, camera, inGym);
+  if (u < path.sceneUntil && lift < 1100) {
+    withCamera(SCENE_X, PLAYER.y + lift, SCENE_X, PLAYER.y, 1 - 0.22 * ease(lift / 700), () => {
+      SCENES[k]();
+      inScene();
+    });
+  }
+  if (!isLow(k)) {
+    drawCloudLayer(camera, { around: 1370, spread: 70, depth: 0.85, step: 62, size: 70, color: pale, seed: 37 });
+    drawCloudLayer(camera, { around: 1310, spread: 90, depth: 1, step: 78, size: 78, color: white, seed: 53 });
+    drawCloudLayer(camera, { around: 1250, spread: 110, depth: 1.3, step: 330, size: 66, color: white, seed: 71 });
+  }
+  inAir();
+}
+// カメラの動きと逆の向きに、風の線を引く
+function drawWind(u, x, y, strength) {
+  if (strength <= 0) return;
+  const a = flightCamera(game.place, u - 0.01), b = flightCamera(game.place, u + 0.01);
+  g.save();
+  g.translate(x, y);
+  g.rotate(Math.atan2(a.height - b.height + (game.place >= SPACE_START ? a.lift - b.lift : 0), b.travel - a.travel + 6));
+  drawTrail({ x: 0, y: 0 }, strength);
+  g.restore();
+}
+function drawShotFlight() {
+  const { flight, result, launch, place } = game, u = track(flightPath(place).pace, game.time), goal = SHOT_PATHS[result];
+  if (game.time >= flight) {  // カメラはすでに GOAL_CAMERA と同じ位置にある
+    drawGymScene(GOAL_CAMERA, () => drawFlyingBall(shotPosition(game.time, flight, result, launch, 1)));
+    return;
+  }
+  const start = { x: launch.x + SCENE_X - PLAYER.x, y: launch.y };
+  const x = track([[0, start.x], [0.08, start.x + 24], [0.2, 172], [0.32, 185], [0.46, 185], [0.62, 182], [0.8, 200], [0.9, 226], [1, goal.x], [1.1, goal.x + goal.vx * 0.1 / PACE_END]], u);
+  const y = track([[0, start.y], [0.08, 172], [0.2, 212], [0.32, 268], [0.46, 246], [0.62, 214], [0.8, 310], [0.9, Math.min(196, goal.y - 20)], [1, goal.y], [1.1, goal.y + goal.vy * 0.1 / PACE_END]], u);
+  const ball = () => drawBall(x, y, BALL_R, -game.time * 9);
+  const nearGoal = u > 0.92;  // ゴールの前後関係を正しくするため、体育館の中に描く
+  drawFlight(place, u, {
+    inScene: () => drawPlayerAt(SCENE_X, false),
+    inGym: () => {
+      if (!nearGoal) return;
+      const { hatch, zoom } = flightCamera(place, u);
+      const pos = { x: HATCH.x + (x - hatch.x) / zoom, y: HATCH.y + (y - hatch.y) / zoom };
+      g.globalAlpha = (u - 0.92) / 0.08;
+      drawShadow(pos.x, BALL_R * 0.95, PLAYER.y - BALL_R - pos.y);
+      g.globalAlpha = 1;
+      drawBall(pos.x, pos.y, BALL_R / zoom, -game.time * 9);
+    },
+    inAir: () => {
+      if (nearGoal) return;
+      if (place >= SPACE_START) {  // 大気圏に入る時の炎
+        const heat = Math.sin(Math.PI * Math.min(1, Math.max(0, (u - 0.3) / 0.13)));
+        if (heat > 0) {
+          g.globalAlpha = heat;
+          drawGlow(x, y, 6, 46, '255,170,70');
+          drawGlow(x, y, 4, 26, '255,235,170');
+          g.globalAlpha = 1;
+        }
+      }
+      drawWind(u, x, y, ease(u / 0.14) * (1 - ease((u - 0.66) / 0.09)));
+      ball();
+    }
+  });
+}
+// 成功後の移動。選手がボールを拾って天窓から飛び出し、次の場所に降りる
+function drawLeap() {
+  const t = Math.min(1, game.time / game.moveLength);
+  const u = track([[0, 1], [0.12, 0.97], [0.34, 0.8], [0.56, 0.42], [0.78, 0.19], [0.93, 0.05], [1, 0]], t);
+  const { hatch, zoom } = flightCamera(game.place, u);
+  const x = track([[0, 236], [0.15, 222], [0.34, 196], [0.6, 172], [1, SCENE_X]], t);
+  const feet = track([[0, view.bottom + 130], [0.15, 470], [0.34, 372], [0.55, 392], [0.8, 400], [0.95, PLAYER.y], [1, PLAYER.y]], t);
+  const land = ease((t - 0.8) / 0.2);
+  const pose = { ...mixPose(POSES.rise, POSES.ready, land), lift: 20 * (1 - land) };
+  pose.crouch += 0.5 * Math.sin(Math.max(0, (t - 0.86) / 0.14) * Math.PI);
+  const hand = skeleton(pose).ball, grab = ease(t / 0.2);
+  const rest = shotPosition(game.flight + CONFIG.hitSeconds, game.flight, 'good', game.launch, 1);
+  const from = { x: hatch.x + (rest.x - HATCH.x) * zoom, y: hatch.y + (rest.y - HATCH.y) * zoom };
+  const lift = feet - PLAYER.y + pose.lift, to = { x: hand.x + x - PLAYER.x, y: hand.y + lift };
+  drawFlight(game.place, u, {
+    inScene: () => {
+      const { lift: sunk } = flightCamera(game.place, u);
+      drawShadow(SCENE_X, 24, 160 * Math.min(1, sunk / 100));
+    },
+    inGym: null,
+    inAir: () => {
+      g.save();
+      g.translate(x - PLAYER.x, lift);
+      drawPlayer(pose, false, false);
+      g.restore();
+      drawBall(from.x + (to.x - from.x) * grab, from.y + (to.y - from.y) * grab, BALL_R, 0);
+    }
+  });
 }
 
 // ----- 場面 -----
@@ -1874,26 +2281,11 @@ function drawWorld() {
   box(view.left, view.top, view.right - view.left, 104 - view.top, shade);
 }
 function drawFarWorld() {
-  const place = (holding) => () => {
-    SCENES[game.place]();
-    drawPlayerAt(SCENE_X, holding);
-  };
-  if (game.state === 'moving') {
-    const t = ease(game.time / CONFIG.moveSeconds);
-    drawPanels(1 - t, [place(true), () => drawGymScene(GOAL_CAMERA)]);
-  } else if (game.state === 'shooting') {
-    const u = game.time / game.flight, pos = farShotPosition(game.time);
-    const position = ease((u - 0.12) / 0.23) + ease((u - 0.6) / 0.25);
-    const arrived = position >= 2;  // ゴールの前後関係を正しくするため、着いた後は体育館の中に描く
-    drawPanels(position, [place(false), drawTravel, () => drawGymScene(GOAL_CAMERA, arrived && (() => drawFlyingBall(pos)))]);
-    if (!arrived) {
-      drawTrail(pos, Math.min(1, position, 2 - position));
-      drawBall(pos.x, pos.y, BALL_R, -game.time * 9);
-    }
-  } else {
-    place(true)();
-    drawGoalArrow(goalAngle(game.place));
-  }
+  if (game.state === 'moving') return drawLeap();
+  if (game.state === 'shooting') return drawShotFlight();
+  drawScene(game.place);
+  drawPlayerAt(SCENE_X, true);
+  drawGoalArrow(goalAngle(game.place));
 }
 function drawGymWorld() {
   const spot = GYM_SPOTS[game.place], home = gymCamera(game.place);
@@ -2063,7 +2455,7 @@ function draw() {
   g.setTransform(k, 0, 0, k, view.x * view.dpr, view.y * view.dpr);
   if (game.state === 'title' || game.state === 'gameover') {
     const over = game.state === 'gameover';
-    if (over && game.stats.place > FAR_END_PLACE) SCENES[game.stats.place]();
+    if (over && game.stats.place > FAR_END_PLACE) drawScene(game.stats.place);
     else drawGymScene(GOAL_CAMERA, null, false);  // 文字と重なるため、ゴールは描かない
     if (over) drawGameover(); else drawTitle();
     return;
