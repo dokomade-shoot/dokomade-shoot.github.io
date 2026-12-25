@@ -790,6 +790,19 @@ function drawShadow(x, width, height) {
   g.ellipse(x, PLAYER.y, width, 4, 0, 0, Math.PI * 2);
   g.fill();
 }
+function drawHelmet({ x, y }) {
+  limb([{ x: x - 9, y: y + 16 }, { x: x + 7, y: y + 16 }], 6, '#e9edf4');
+  disc(x, y, 18, 'rgba(170,215,255,.28)');
+  g.strokeStyle = '#f4f7fb';
+  g.lineWidth = 2.5;
+  g.beginPath();
+  g.arc(x, y, 18, 0, Math.PI * 2);
+  g.stroke();
+  g.strokeStyle = 'rgba(255,255,255,.85)';
+  g.beginPath();
+  g.arc(x, y, 13, -1.1, -0.3);
+  g.stroke();
+}
 function drawPlayer(pose, holding) {
   const s = skeleton(pose);
   const between = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
@@ -824,6 +837,7 @@ function drawPlayer(pose, holding) {
   g.beginPath();
   g.arc(s.head.x + 6, s.head.y + 1, 1.4, 0, Math.PI * 2);
   g.fill();
+  if (game.place >= SPACE_START) drawHelmet(s.head);
   // 手前の腕
   limb([s.shoulder, s.elbow, s.hand], 8, '#c98a5e');
   limb([s.shoulder, between(s.shoulder, s.elbow, 0.3)], 10, '#4a7be0');
@@ -946,6 +960,79 @@ function drawSkyline(base, step, low, high, color, seed) {
     const h = low + noise(i + seed) * (high - low);
     box(x, base - h, step * (0.75 + noise(i * 3 + seed) * 0.3), h, color);
   });
+}
+
+// ----- 宇宙の部品 -----
+const SPACE_START = 16;  // ここから先は宇宙。選手はヘルメットをかぶる
+const HOME_DOT = { x: 320, y: 172 };  // 遠くに小さく見える地球（最後の場所では太陽）
+function drawStars(top = '#05060f', bottom = '#141736') {
+  drawSky(top, bottom);
+  across(24, (x, i) => {
+    for (let n = 0; n < 5; n++) {
+      const seed = i * 5 + n, y = view.top + noise(seed + 300) * (view.bottom - view.top);
+      const size = 0.8 + noise(seed + 500) * 1.6;
+      const blink = 0.45 + 0.4 * noise(seed + 700) + 0.15 * Math.sin(game.clock * 2 + seed);
+      box(x + noise(seed + 100) * 24, y, size, size, `rgba(255,255,255,${blink})`);
+    }
+  });
+}
+// 円の中だけに描く
+function inDisc(x, y, r, color, drawInside) {
+  g.save();
+  g.beginPath();
+  g.arc(x, y, r, 0, Math.PI * 2);
+  g.clip();
+  box(x - r, y - r, r * 2, r * 2, color);
+  drawInside();
+  g.restore();
+}
+function drawGlow(x, y, inner, outer, color) {
+  const glow = g.createRadialGradient(x, y, inner, x, y, outer);
+  glow.addColorStop(0, `rgba(${color},.75)`);
+  glow.addColorStop(1, `rgba(${color},0)`);
+  disc(x, y, outer, glow);
+}
+// 光の当たらない側を暗くして、球に見せる
+function shadeBall(x, y, r) {
+  const fill = g.createRadialGradient(x - r * 0.4, y - r * 0.4, r * 0.3, x, y, r * 1.05);
+  fill.addColorStop(0, 'rgba(0,0,0,0)');
+  fill.addColorStop(1, 'rgba(0,0,10,.55)');
+  disc(x, y, r, fill);
+}
+function drawEarth(x, y, r) {
+  drawGlow(x, y, r * 0.9, r * 1.2, '110,190,255');
+  inDisc(x, y, r, '#2277cc', () => {
+    for (const [dx, dy, w, h] of [[-0.45, -0.35, 0.42, 0.3], [-0.3, 0.3, 0.2, 0.38], [0.35, -0.3, 0.45, 0.26], [0.3, 0.12, 0.24, 0.34], [0.7, 0.45, 0.2, 0.14]]) {
+      disc(x + dx * r, y + dy * r, w * r, '#4fae5d', h * r);
+    }
+    disc(x, y - r, r * 0.5, '#f4fbff', r * 0.14);
+    disc(x, y + r, r * 0.6, '#f4fbff', r * 0.14);
+    for (const [dx, dy, w] of [[-0.1, -0.1, 0.5], [0.4, 0.42, 0.4], [-0.6, 0.1, 0.3], [0.1, -0.62, 0.4]]) {
+      disc(x + dx * r, y + dy * r, w * r, 'rgba(255,255,255,.65)', r * 0.06);
+    }
+  });
+  shadeBall(x, y, r);
+}
+function drawHomeDot(label, color) {
+  drawGlow(HOME_DOT.x, HOME_DOT.y, 1, 14, color);
+  disc(HOME_DOT.x, HOME_DOT.y, 3.5, `rgb(${color})`);
+  text(label, HOME_DOT.x, HOME_DOT.y + 20, 12, COLOR.text, 'center', 700);
+}
+// 岩や氷の足場。上面は平らにして、星の丸みが分かるよう両側を下げる
+function drawRock(color, edge) {
+  const left = SCENE_X - 150, right = SCENE_X + 190;
+  const slope = (x) => (x < left ? left - x : x > right ? x - right : 0) * 0.2;
+  const outline = (offset) => {
+    const points = [[view.left, view.bottom]];
+    for (let x = view.left; x < view.right + 20; x += 20) points.push([x, PLAYER.y + offset + slope(x)]);
+    return [...points, [view.right, view.bottom]];
+  };
+  shape(edge, ...outline(0));
+  shape(color, ...outline(7));
+}
+function drawCrater(x, y, r, dark, light) {
+  disc(x, y, r, light, r * 0.32);
+  disc(x + r * 0.06, y + r * 0.05, r * 0.86, dark, r * 0.24);
 }
 
 const SCENES = {
@@ -1321,14 +1408,168 @@ const SCENES = {
       }
       g.stroke();
     }
+  },
+  // 宇宙（静止衛星）
+  16() {
+    drawStars();
+    drawEarth(262, 366, 88);
+    // 足場になる人工衛星
+    for (const [x, w] of [[view.left, 24 - view.left], [196, view.right - 196]]) {
+      box(x, 474, w, 90, '#1f3f8f');
+      box(x, 474, w, 3, '#9fb8ee');
+      for (let px = x < 0 ? 24 : 196; px > view.left && px < view.right; px += x < 0 ? -26 : 26) box(px, 474, 2, 90, '#9fb8ee');
+      for (const y of [503, 532, 561]) box(x, y, w, 2, '#9fb8ee');
+    }
+    box(24, 478, 172, 10, '#8b93a3');
+    box(44, 466, 132, 110, '#d9a93f');
+    box(44, 466, 132, 7, '#f6d680');
+    for (const x of [77, 110, 143]) box(x, 473, 2, 103, 'rgba(90,55,0,.35)');
+    strokes('#c7cedb', 3, [164, 466, 164, 440]);
+    shape('#eef1f6', [150, 428], [178, 428], [170, 441], [158, 441]);
+  },
+  // 月
+  17() {
+    drawStars('#020308', '#0d1020');
+    drawEarth(300, 166, 27);
+    shape('#6d7078', [view.left, 470], [view.left, 436], [-40, 420], [30, 446], [90, 428], [170, 450], [250, 426], [330, 444], [view.right, 422], [view.right, 470]);
+    // 着陸船
+    strokes('#c9ced8', 4, [212, 434, 196, 464], [262, 434, 278, 464]);
+    box(190, 462, 14, 4, '#c9ced8');
+    box(270, 462, 14, 4, '#c9ced8');
+    box(208, 412, 58, 26, '#d9a93f');
+    box(208, 420, 58, 3, 'rgba(90,55,0,.35)');
+    shape('#e6e9ef', [216, 412], [212, 392], [222, 372], [252, 372], [262, 392], [258, 412]);
+    disc(237, 391, 8, '#2b3550');
+    strokes('#e6e9ef', 2, [250, 372, 256, 352]);
+    disc(256, 350, 4, '#e6e9ef');
+    drawRock('#8d9099', '#c6c9d1');
+    for (const [x, y, r] of [[30, 482, 20], [178, 480, 15], [300, 484, 24], [70, 552, 34], [250, 620, 40]]) drawCrater(x, y, r, '#6d7078', '#b3b6bf');
+  },
+  // 火星（近くの衛星から）
+  18() {
+    drawStars('#0a0508', '#2a1218');
+    const x = 226, y = 348, r = 106;
+    drawGlow(x, y, r * 0.9, r * 1.25, '255,140,90');
+    inDisc(x, y, r, '#d2603a', () => {
+      for (const [dx, dy, w, h] of [[-0.4, -0.2, 0.5, 0.14], [0.35, 0.05, 0.55, 0.16], [-0.1, 0.42, 0.6, 0.13], [0.5, -0.45, 0.3, 0.1]]) disc(x + dx * r, y + dy * r, w * r, '#a8432a', h * r);
+      disc(x - 30, y - 50, 13, '#e88a5c', 9);
+      strokes('#8a3422', 5, [x - 46, y + 12, x + 36, y + 4]);
+      disc(x, y - r, r * 0.42, '#fff3ea', r * 0.13);
+    });
+    shadeBall(x, y, r);
+    drawHomeDot('地球', '120,190,255');
+    drawRock('#6b5a55', '#9a837a');
+    for (const [cx, cy, cr] of [[20, 480, 17], [190, 482, 20], [310, 482, 14], [120, 560, 36]]) drawCrater(cx, cy, cr, '#4d403d', '#87736b');
+  },
+  // 太陽の近く
+  19() {
+    drawStars('#1c0503', '#7a2408');
+    const x = 240, y = 372;
+    drawGlow(x, y, 90, 260, '255,150,40');
+    for (let i = 0; i < 14; i++) {  // 炎
+      const a = i / 14 * Math.PI * 2 + game.clock * 0.08, reach = 128 + Math.sin(game.clock * 2.4 + i * 1.9) * 9;
+      const at = (angle, d) => [x + Math.cos(angle) * d, y + Math.sin(angle) * d];
+      shape('#ff8a1f', at(a - 0.2, 104), at(a, reach), at(a + 0.2, 104));
+    }
+    disc(x, y, 112, '#ffb52e');
+    disc(x, y, 98, '#ffd65a');
+    disc(x - 14, y - 12, 68, '#ffeb9c');
+    for (const [dx, dy, r] of [[46, -40, 7], [62, 22, 5], [-66, 38, 6]]) disc(x + dx, y + dy, r, '#e88a1a', r * 0.7);
+    drawHomeDot('地球', '150,210,255');
+    // 熱に耐える足場
+    box(-30, 466, 290, 16, '#f2f4f8');
+    box(-30, 466, 290, 4, '#ffffff');
+    shape('#59606e', [-10, 482], [240, 482], [200, 524], [30, 524]);
+    for (let px = 0; px < 240; px += 30) box(px, 470, 2, 12, '#b9c0cc');
+    box(60, 524, 110, view.bottom - 524, '#3d4350');
+    box(110, 524, 3, view.bottom - 524, '#2b303a');
+  },
+  // 木星（近くの氷の衛星から）
+  20() {
+    drawStars('#080711', '#221c33');
+    const x = 230, y = 330, r = 124;
+    inDisc(x, y, r, '#e6c79c', () => {
+      [[-0.86, 0.14, '#b98a62'], [-0.6, 0.1, '#f4e2c4'], [-0.42, 0.2, '#b5744a'], [-0.14, 0.1, '#f7ead2'], [0.02, 0.16, '#c98f63'],
+        [0.26, 0.12, '#f0d6ae'], [0.44, 0.16, '#a9694a'], [0.7, 0.12, '#d8b48a']].forEach(([top, h, color], i) => {
+        g.fillStyle = color;
+        g.beginPath();
+        g.moveTo(x - r, y + (top + h) * r);
+        for (let px = -r; px <= r; px += 8) g.lineTo(x + px, y + top * r + Math.sin(px / 13 + i * 2 + game.clock * 0.3) * 2.5);
+        g.lineTo(x + r, y + (top + h) * r);
+        g.fill();
+      });
+      disc(x + 40, y + 40, 25, '#f3dcbc', 16);
+      disc(x + 40, y + 40, 20, '#c8492f', 12);
+      disc(x + 38, y + 38, 10, '#e07a54', 5);
+    });
+    shadeBall(x, y, r);
+    drawHomeDot('地球', '120,190,255');
+    drawRock('#b9cfdd', '#eef8ff');
+    strokes('#a4694f', 2, [-40, 480, 60, 496], [40, 478, 150, 486], [170, 476, 300, 494], [20, 540, 190, 560], [120, 600, 330, 570], [230, 478, 210, 640]);
+  },
+  // 海王星（近くの衛星から）
+  21() {
+    drawStars('#02040f', '#0b1a44');
+    const x = 230, y = 334, r = 104;
+    drawGlow(x, y, r * 0.9, r * 1.22, '80,140,255');
+    g.strokeStyle = 'rgba(190,215,255,.35)';
+    g.lineWidth = 2;
+    g.beginPath();
+    g.ellipse(x, y, r * 1.55, r * 0.26, -0.28, 0, Math.PI * 2);
+    g.stroke();
+    inDisc(x, y, r, '#2f62e0', () => {
+      for (const [dy, h, color] of [[-0.75, 0.2, '#4b83f2'], [-0.3, 0.12, '#3f75ec'], [0.05, 0.22, '#2450c2'], [0.5, 0.18, '#4179ee']]) disc(x, y + dy * r, r * 1.1, color, h * r);
+      disc(x - 26, y + 14, 21, '#17337f', 11);
+      for (const [dx, dy, w] of [[-20, 30, 24], [36, -40, 20], [44, -32, 14], [10, 58, 22]]) disc(x + dx, y + dy, w, 'rgba(255,255,255,.75)', 2);
+    });
+    g.strokeStyle = 'rgba(190,215,255,.7)';
+    g.beginPath();
+    g.ellipse(x, y, r * 1.55, r * 0.26, -0.28, 0, Math.PI);
+    g.stroke();
+    shadeBall(x, y, r);
+    drawHomeDot('地球', '120,190,255');
+    drawRock('#8f9fc4', '#d5e0f7');
+    for (const px of [-10, 186, 302]) shape('#b9c8ea', [px, 468], [px + 8, 446], [px + 15, 456], [px + 22, 440], [px + 32, 468]);
+    for (const [cx, cy, cr] of [[40, 482, 14], [250, 484, 18], [150, 570, 34]]) drawCrater(cx, cy, cr, '#6f7fa6', '#aebcde');
+  },
+  // 太陽系の外（隣の恒星）
+  22() {
+    drawStars('#0a0418', '#4a1c5c');
+    drawGlow(210, 196, 14, 74, '255,226,140');
+    disc(210, 196, 19, '#fff3c0');
+    drawGlow(256, 232, 9, 48, '255,176,96');
+    disc(256, 232, 12, '#ffd9a0');
+    drawGlow(236, 386, 48, 128, '255,80,60');
+    disc(236, 386, 54, '#ff5b41');
+    disc(228, 378, 38, '#ff8160');
+    drawHomeDot('太陽', '255,244,190');
+    shape('#2b1244', [view.left, 470], [view.left, 420], [-40, 390], [20, 440], [80, 416], [150, 452], [220, 436], [290, 404], [340, 440], [view.right, 410], [view.right, 470]);
+    drawRock('#4b2a6e', '#8a5bb8');
+    for (const [px, h, color] of [[4, 50, '#4fe0d0'], [20, 32, '#8af5e6'], [176, 30, '#ff7ad1'], [190, 52, '#ffa6e0'], [206, 24, '#ff7ad1'], [300, 40, '#4fe0d0']]) {
+      shape(color, [px, 470], [px + 2, 470 - h * 0.7], [px + 7, 470 - h], [px + 12, 470 - h * 0.7], [px + 14, 470]);
+    }
+    for (const [cx, cy, cr] of [[60, 484, 16], [250, 484, 20], [120, 570, 36]]) drawCrater(cx, cy, cr, '#35194f', '#6d4496');
   }
 };
+// 宇宙では、地球（または太陽）が見える方向を矢印で指す
+function goalAngle(k) {
+  if (k < SPACE_START) return 0;
+  const target = k === 16 ? { x: 262, y: 366 } : k === 17 ? { x: 300, y: 166 } : HOME_DOT;
+  return Math.atan2(target.y - GOAL_ARROW.y, target.x - GOAL_ARROW.x);
+}
 
-for (let k = 16; k <= LAST_PLACE; k++) SCENES[k] = SCENES[15];  // 宇宙の景色はまだない
-
-// ボールが飛んでいる途中の空
+// ボールが飛んでいる途中の空、または宇宙
 function drawTravel() {
   const width = view.right - view.left + 240;
+  if (game.place >= SPACE_START) {
+    drawStars();
+    for (let i = 0; i < 26; i++) {
+      const x = noise(i + 1) * width - game.clock * (700 + noise(i + 30) * 900);
+      box(view.left - 120 + ((x % width) + width) % width, view.top + noise(i + 50) * (view.bottom - view.top), 40 + noise(i + 70) * 70, 2, 'rgba(200,220,255,.55)');
+    }
+    drawEarth(262, 398, 74);
+    return;
+  }
   drawSky('#1f6fc4', '#b9e2f7', 640);
   for (let i = 0; i < 12; i++) {
     const x = noise(i + 1) * width - game.clock * (500 + noise(i + 30) * 400);
@@ -1400,7 +1641,7 @@ function drawFarWorld() {
     }
   } else {
     place(true)();
-    drawGoalArrow(0);
+    drawGoalArrow(goalAngle(game.place));
   }
 }
 function drawGymWorld() {
@@ -1419,9 +1660,10 @@ function drawGymWorld() {
     if (toScreenX(home, RIM.x) > view.right) drawGoalArrow(0);
   }
 }
+const GOAL_ARROW = { x: W - 40, y: 250 };
 // angle: ゴールの方向（ラジアン、0 が右）
 function drawGoalArrow(angle) {
-  const x = W - 40, y = 250, push = Math.sin(game.clock * 5) * 3;
+  const { x, y } = GOAL_ARROW, push = Math.sin(game.clock * 5) * 3;
   g.save();
   g.translate(x, y);
   g.fillStyle = 'rgba(12,13,20,.72)';
