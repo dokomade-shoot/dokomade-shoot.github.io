@@ -39,7 +39,31 @@
     cursor: pointer;
     touch-action: none;
   }
-  #mute:focus-visible { outline: 3px solid #ffd43b; }
+  #shoot {
+    position: fixed;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: #f5822a;
+    color: #1d1208;
+    font-family: "Hiragino Sans", "Yu Gothic UI", "Noto Sans JP", system-ui, sans-serif;
+    font-weight: 900;
+    letter-spacing: .08em;
+    box-shadow: 0 .25em 0 #9c4a10;
+    cursor: pointer;
+  }
+  #shoot.pressed {
+    background: #ffd43b;
+    box-shadow: 0 .05em 0 #9c4a10;
+    transform: translateY(.2em);
+  }
+  #shoot, #mute {
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+  #mute:focus-visible, #shoot:focus-visible { outline: 3px solid #ffd43b; }
   #mute svg { display: block; width: 60%; height: 60%; margin: auto; }
   #mute .off { display: none; }
   #mute[aria-pressed="true"] .on { display: none; }
@@ -48,7 +72,8 @@
 </head>
 <body>
 <canvas id="game" role="img" aria-label="ワンタップ・フリースローのゲーム画面"></canvas>
-<button id="mute" type="button" aria-label="消音" aria-pressed="false">
+<button id="shoot" type="button" hidden>シュート</button>
+<button id="mute"type="button" aria-label="消音" aria-pressed="false">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor"/>
     <path class="on" d="M16.5 9a4 4 0 0 1 0 6M19 6.5a8 8 0 0 1 0 11"/>
@@ -64,13 +89,13 @@ const CONFIG = {
   maxMisses: 3,
   gaugeLength: 100,
   perfectWidth: 4,
-  zoneCenterMin: 20,
-  zoneCenterMax: 80,
+  zoneCenter: 75,        // 選手のジャンプの頂点もこの位置になる
   // 難易度（n = そのプレイでの成功数）
-  sweepStart: 1.2, sweepStep: 0.03, sweepMin: 0.6,  // マーカーが片道にかかる秒数
-  zoneStart: 24, zoneStep: 0.6, zoneMin: 12,        // 成功ゾーンの幅
+  motionStart: 1.2, motionStep: 0.03, motionMin: 0.6,  // バーが0から100まで進む秒数
+  zoneStart: 24, zoneStep: 0.6, zoneMin: 12,           // 成功ゾーンの幅
   points: { perfect: 3, good: 2, short: 0, long: 0 },
   // 時間（秒）
+  cancelSeconds: 0.1,    // これより早く離したら、ミスにせず構えに戻す
   shootSeconds: 0.8,
   contactSeconds: 0.5,   // ボールがリングに届くまで
   gameoverLock: 0.5      // ゲーム終了後、入力を受け付けない時間
@@ -79,21 +104,23 @@ const STORAGE_HIGH = 'freethrow.highScore';
 const STORAGE_MUTED = 'freethrow.muted';
 
 // ===== ルール（描画に依存しない純粋な関数） =====
-function sweepSeconds(n) {
-  return Math.max(CONFIG.sweepMin, CONFIG.sweepStart - CONFIG.sweepStep * n);
+function motionSeconds(n) {
+  return Math.max(CONFIG.motionMin, CONFIG.motionStart - CONFIG.motionStep * n);
 }
 function zoneWidth(n) {
   return Math.max(CONFIG.zoneMin, CONFIG.zoneStart - CONFIG.zoneStep * n);
 }
-function createZone(n, random) {
-  const span = CONFIG.zoneCenterMax - CONFIG.zoneCenterMin;
-  return { center: CONFIG.zoneCenterMin + random * span, width: zoneWidth(n) };
+function createZone(n) {
+  return { center: CONFIG.zoneCenter, width: zoneWidth(n) };
 }
-function markerPosition(seconds, sweep) {
-  const phase = (seconds / sweep) % 2;
-  return CONFIG.gaugeLength * (phase <= 1 ? phase : 2 - phase);
+// 進行度（0〜1）。バーと選手の動きは、どちらもこの値から計算する
+function motionProgress(seconds, length) {
+  return Math.min(1, Math.max(0, seconds / length));
 }
-// 戻り値: 'perfect' | 'good' | 'short'（左に外れ） | 'long'（右に外れ）
+function barPosition(progress) {
+  return CONFIG.gaugeLength * progress;
+}
+// 戻り値: 'perfect' | 'good' | 'short'（早い） | 'long'（遅い）
 function judge(position, zone) {
   const EPS = 1e-9;  // 境界線上を成功にするための誤差吸収
   const offset = position - zone.center;
@@ -213,8 +240,8 @@ const sound = {
 };
 
 // ===== ゲームの状態 =====
-const BALL_HOME = { x: 78, y: 452 };
-const BALL_R = 17;
+const PLAYER = { x: 80, y: 466 };  // 足元の位置
+const BALL_R = 14;
 const RIM = { x: 252, y: 270, rx: 30, ry: 8 };
 
 const game = {
@@ -222,11 +249,13 @@ const game = {
   time: 0,             // 現在の状態に入ってからの秒数
   clock: 0,            // 見た目用の通算秒数
   stats: { score: 0, made: 0, misses: 0 },
-  zone: createZone(0, 0.5),
-  marker: 0,
+  zone: createZone(0),
+  motionLength: motionSeconds(0),  // 今のシュートのモーションの秒数
+  progress: 0,         // モーションの進行度。離した後はその時の値を保つ
+  held: null,          // モーションを始めた入力（'key' またはポインターの番号）
   result: null,
   resolved: false,     // 今のシュートの結果を反映済みか
-  launchY: BALL_HOME.y,
+  launch: { x: 0, y: 0 },  // ボールが手を離れた位置
   netTime: Infinity,   // ネットが揺れ始めてからの秒数
   highScore: loadHighScore(),
   newRecord: false
@@ -235,22 +264,33 @@ const game = {
 function setState(state) {
   game.state = state;
   game.time = 0;
+  if (state !== 'motion') game.held = null;
+  shootButton.hidden = state === 'title' || state === 'gameover';
+  shootButton.classList.toggle('pressed', state === 'motion');
 }
-function startAiming() {
-  game.zone = createZone(game.stats.made, Math.random());
-  game.marker = 0;
+function getReady() {
+  game.zone = createZone(game.stats.made);
+  game.motionLength = motionSeconds(game.stats.made);
+  game.progress = 0;
   game.result = null;
-  setState('aiming');
+  setState('ready');
 }
 function startGame() {
   game.stats = { score: 0, made: 0, misses: 0 };
   game.newRecord = false;
-  startAiming();
+  getReady();
+}
+function startMotion(source) {
+  game.held = source;
+  setState('motion');
+}
+function cancelMotion() {
+  if (game.state === 'motion') getReady();
 }
 function shoot() {
-  game.result = judge(game.marker, game.zone);
+  game.result = judge(barPosition(game.progress), game.zone);
   game.resolved = false;
-  game.launchY = idleBallY();
+  game.launch = skeleton(motionPose(game.progress)).ball;
   setState('shooting');
   sound.play('shoot');
 }
@@ -269,8 +309,9 @@ function update(dt) {
   game.time += dt;
   game.clock += dt;
   game.netTime += dt;
-  if (game.state === 'aiming') {
-    game.marker = markerPosition(game.time, sweepSeconds(game.stats.made));
+  if (game.state === 'motion') {
+    game.progress = motionProgress(game.time, game.motionLength);
+    if (game.progress >= 1) shoot();  // 最後まで離さなかった
   } else if (game.state === 'shooting') {
     if (!game.resolved && game.time >= CONFIG.contactSeconds) resolveShot();
     if (game.time >= CONFIG.shootSeconds) {
@@ -278,7 +319,7 @@ function update(dt) {
         setState('gameover');
         sound.play('gameover');
       } else {
-        startAiming();
+        getReady();
       }
     }
   }
@@ -295,39 +336,72 @@ function advance() {
 }
 function onVisibilityChange() {
   lastTime = performance.now();
-  if (document.hidden) sound.suspend(); else sound.resume();
+  if (document.hidden) {
+    cancelMotion();
+    sound.suspend();
+  } else {
+    sound.resume();
+  }
 }
 
 // ===== 入力 =====
-function press() {
+// source: 入力の識別子、onShoot: シュートボタンかスペースキーなら true
+function press(source, onShoot) {
   const before = game.state;
   advance();  // 前のフレームから押した瞬間までの時間を反映する
   if (game.state !== before) return;  // まだ画面に出ていない状態への入力は無視
   if (game.state === 'title') startGame();
-  else if (game.state === 'aiming') shoot();
+  else if (game.state === 'ready' && onShoot) startMotion(source);
   else if (game.state === 'gameover' && game.time >= CONFIG.gameoverLock) startGame();
+}
+function release(source) {
+  if (game.state !== 'motion' || game.held !== source) return;
+  advance();  // 離した瞬間の進行度にする
+  if (game.state !== 'motion') return;  // 離す前に100へ達していた
+  if (game.time < CONFIG.cancelSeconds) cancelMotion();
+  else shoot();
 }
 
 const canvas = document.getElementById('game');
 const g = canvas.getContext('2d');
 const muteButton = document.getElementById('mute');
+const shootButton = document.getElementById('shoot');
 
 window.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || muteButton.contains(e.target)) return;
-  press();
+  const onShoot = shootButton.contains(e.target);
+  if (onShoot) {
+    // ボタンやウィンドウの外で離しても受け取れるようにする
+    try { shootButton.setPointerCapture(e.pointerId); } catch (err) { /* なくても続行 */ }
+  }
+  press(e.pointerId, onShoot);
 });
+window.addEventListener('pointerup', (e) => release(e.pointerId));
+window.addEventListener('pointercancel', (e) => {
+  if (game.held === e.pointerId) cancelMotion();
+});
+window.addEventListener('blur', cancelMotion);
 window.addEventListener('keydown', (e) => {
   if (e.code !== 'Space' || e.target === muteButton) return;
   e.preventDefault();
   if (e.repeat) return;
   sound.unlock();
-  press();
+  press('key', true);
 });
+window.addEventListener('keyup', (e) => {
+  if (e.code !== 'Space') return;
+  if (e.target !== muteButton) e.preventDefault();
+  release('key');
+});
+// 長押しによるメニュー、文字選択、拡大鏡を防ぐ（消音ボタンは click を使うため除く）
+window.addEventListener('touchstart', (e) => {
+  if (!muteButton.contains(e.target) && e.cancelable) e.preventDefault();
+}, { passive: false });
 // タッチでは pointerdown の時点で音の再生が許可されないため、離した時に有効化する
 for (const type of ['pointerup', 'touchend', 'click']) {
   window.addEventListener(type, () => sound.unlock());
 }
-for (const type of ['dblclick', 'contextmenu', 'gesturestart']) {
+for (const type of ['dblclick', 'contextmenu', 'selectstart', 'dragstart', 'gesturestart']) {
   window.addEventListener(type, (e) => e.preventDefault());
 }
 document.addEventListener('visibilitychange', onVisibilityChange);
@@ -362,6 +436,13 @@ function resize() {
   muteButton.style.width = muteButton.style.height = size + 'px';
   muteButton.style.left = Math.min(cw - size, view.x + 308 * view.scale) + 'px';
   muteButton.style.top = view.y + 12 * view.scale + 'px';
+  const px = (value) => value * view.scale + 'px';
+  shootButton.style.left = view.x + 30 * view.scale + 'px';
+  shootButton.style.top = view.y + 556 * view.scale + 'px';
+  shootButton.style.width = px(300);
+  shootButton.style.height = px(66);
+  shootButton.style.borderRadius = px(18);
+  shootButton.style.fontSize = px(24);
 }
 window.addEventListener('resize', resize);
 
@@ -482,25 +563,149 @@ function drawHoopFront() {
   line(RIM.x + RIM.rx, RIM.y, 291, RIM.y);
 }
 
-function idleBallY() {
-  return BALL_HOME.y - Math.abs(Math.sin(game.clock * 4.5)) * 24;
+// ----- 選手の動き -----
+const JUMP_APEX = CONFIG.zoneCenter / CONFIG.gaugeLength;
+const JUMP = { start: JUMP_APEX - 0.3, end: JUMP_APEX + 0.3, height: 56 };
+// crouch: しゃがみ具合、lean: 前傾（ラジアン）、
+// handX/handY: 肩から見た手の位置、ballX/ballY: 手から見たボールの位置
+const POSES = {
+  ready:  { crouch: 0.12, lean: 0.08,  handX: 20, handY: 14,  ballX: 9, ballY: -3 },
+  crouch: { crouch: 1,    lean: 0.42,  handX: 20, handY: 16,  ballX: 9, ballY: -3 },
+  rise:   { crouch: 0,    lean: 0.06,  handX: 18, handY: -14, ballX: 6, ballY: -11 },
+  set:    { crouch: 0,    lean: -0.03, handX: 13, handY: -31, ballX: 3, ballY: -15 },
+  follow: { crouch: 0,    lean: 0.05,  handX: 26, handY: -31, ballX: 3, ballY: -15 }
+};
+const MOTION_KEYS = [
+  [0, POSES.ready], [0.28, POSES.crouch], [JUMP.start, POSES.rise], [0.68, POSES.set], [1, POSES.set]
+];
+function ease(t) {
+  const u = Math.min(1, Math.max(0, t));
+  return u * u * (3 - 2 * u);
+}
+function mixPose(a, b, t) {
+  const pose = {};
+  for (const key in a) pose[key] = a[key] + (b[key] - a[key]) * t;
+  return pose;
+}
+function jumpLift(p) {
+  const u = (p - JUMP_APEX) / (JUMP.end - JUMP_APEX);
+  return Math.max(0, JUMP.height * (1 - u * u));
+}
+function motionPose(p) {
+  let i = 1;
+  while (i < MOTION_KEYS.length - 1 && p > MOTION_KEYS[i][0]) i++;
+  const [p0, a] = MOTION_KEYS[i - 1], [p1, b] = MOTION_KEYS[i];
+  return { ...mixPose(a, b, ease((p - p0) / (p1 - p0))), lift: jumpLift(p) };
+}
+// 離した時の姿勢から、腕を伸ばし、着地して構えに戻る
+function shootingPose(t, releaseP, length) {
+  const { lift, ...from } = motionPose(releaseP);
+  const pose = mixPose(mixPose(from, POSES.follow, ease(t / 0.12)), POSES.ready, ease((t - 0.45) / 0.35));
+  pose.lift = 0;
+  if (releaseP > JUMP.start) {  // 踏み切った後なら、ジャンプの続きをそのまま進める
+    pose.lift = jumpLift(releaseP + t / length);
+    const landed = t - (JUMP.end - releaseP) * length;
+    const rest = CONFIG.shootSeconds - (JUMP.end - releaseP) * length;
+    if (landed > 0 && rest > 0) {
+      pose.crouch += 0.45 * Math.min(1, rest / 0.3) * Math.sin(Math.min(1, landed / rest) * Math.PI);
+    }
+  }
+  return pose;
+}
+function currentPose() {
+  return game.state === 'shooting'
+    ? shootingPose(game.time, game.progress, game.motionLength)
+    : motionPose(game.progress);
+}
+// 2本の骨の間の関節（ひざ、ひじ）の位置。side は曲げる向き
+function joint(a, b, length, side) {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const d = Math.hypot(dx, dy) || 1;
+  const bend = Math.sqrt(Math.max(0, length * length - d * d / 4)) * side;
+  return { x: (a.x + b.x) / 2 - dy / d * bend, y: (a.y + b.y) / 2 + dx / d * bend };
+}
+function skeleton(pose) {
+  const ground = PLAYER.y - pose.lift;
+  const hip = { x: PLAYER.x - pose.crouch * 9, y: ground - 62 + pose.crouch * 22 };
+  const shoulder = { x: hip.x + Math.sin(pose.lean) * 40, y: hip.y - Math.cos(pose.lean) * 40 };
+  const head = { x: shoulder.x + 2 + pose.lean * 8, y: shoulder.y - 18 };
+  const hand = { x: shoulder.x + pose.handX, y: shoulder.y + pose.handY };
+  const ball = { x: hand.x + pose.ballX, y: hand.y + pose.ballY };
+  const legs = [7, -7].map((offset) => {
+    const ankle = { x: PLAYER.x + offset, y: ground - 5 };
+    return { ankle, knee: joint(hip, ankle, 30, -1) };
+  });
+  return { hip, shoulder, head, hand, ball, legs, elbow: joint(shoulder, hand, 21, 1) };
 }
 
-// シュート開始から t 秒後のボールの位置。前半は放物線、後半は結果ごとの動き
+function limb(points, width, color) {
+  g.strokeStyle = color;
+  g.lineWidth = width;
+  g.beginPath();
+  points.forEach((p, i) => (i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y)));
+  g.stroke();
+}
+function drawShadow(x, width, height) {
+  g.fillStyle = `rgba(0,0,0,${Math.max(0.08, 0.4 - height / 400)})`;
+  g.beginPath();
+  g.ellipse(x, PLAYER.y, width, 4, 0, 0, Math.PI * 2);
+  g.fill();
+}
+function drawPlayer(pose, holding) {
+  const s = skeleton(pose);
+  const between = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+  const tiptoe = Math.min(6, pose.lift * 0.3);
+  drawShadow(PLAYER.x, 24 - pose.lift * 0.12, pose.lift);
+  g.save();
+  g.lineCap = 'round';
+  g.lineJoin = 'round';
+  // 奥の腕
+  limb([{ x: s.shoulder.x + 3, y: s.shoulder.y }, { x: s.elbow.x + 4, y: s.elbow.y - 2 }, { x: s.hand.x + 4, y: s.hand.y - 1 }], 7, '#9a6340');
+  if (holding) drawBall(s.ball.x, s.ball.y, BALL_R, 0);
+  // 脚（奥、手前の順）
+  s.legs.forEach(({ knee, ankle }, i) => {
+    limb([s.hip, knee, ankle], 9, i ? '#c98a5e' : '#9a6340');
+    limb([between(knee, ankle, 0.72), ankle], 9, '#e9e6df');
+    limb([ankle, { x: ankle.x + 9, y: ankle.y + 1 + tiptoe }], 8, i ? '#f4efe6' : '#c9c4ba');
+    limb([s.hip, between(s.hip, knee, 0.75)], 14, i ? '#3157a8' : '#254382');
+  });
+  // 胴体
+  limb([{ x: s.hip.x, y: s.hip.y - 3 }, { x: s.shoulder.x, y: s.shoulder.y + 5 }], 20, '#4a7be0');
+  // 頭（右を向いた横顔）
+  limb([s.shoulder, s.head], 8, '#b87b51');
+  g.fillStyle = '#c98a5e';
+  g.beginPath();
+  g.arc(s.head.x, s.head.y, 11, 0, Math.PI * 2);
+  g.fill();
+  g.fillStyle = '#2a1a14';
+  g.beginPath();
+  g.arc(s.head.x - 1, s.head.y - 1, 12, Math.PI * 0.72, Math.PI * 1.85);
+  g.closePath();
+  g.fill();
+  g.beginPath();
+  g.arc(s.head.x + 6, s.head.y + 1, 1.4, 0, Math.PI * 2);
+  g.fill();
+  // 手前の腕
+  limb([s.shoulder, s.elbow, s.hand], 8, '#c98a5e');
+  limb([s.shoulder, between(s.shoulder, s.elbow, 0.3)], 10, '#4a7be0');
+  g.restore();
+}
+
+// リリースから t 秒後のボールの位置。前半は放物線、後半は結果ごとの動き
 const SHOT_PATHS = {
-  perfect: { x: RIM.x, y: RIM.y, arc: 170, vx: 0, vy: 300, fall: 900 },
-  good:    { x: RIM.x, y: RIM.y, arc: 170, vx: 0, vy: 300, fall: 900 },
-  short:   { x: 208, y: 260, arc: 160, vx: -130, vy: 40, fall: 1900 },
-  long:    { x: 296, y: 173, arc: 125, vx: 165, vy: -130, fall: 1900 }
+  perfect: { x: RIM.x, y: RIM.y, arc: 110, vx: 0, vy: 300, fall: 900 },
+  good:    { x: RIM.x, y: RIM.y, arc: 110, vx: 0, vy: 300, fall: 900 },
+  short:   { x: 208, y: 262, arc: 100, vx: -130, vy: 40, fall: 1900 },
+  long:    { x: 296, y: 176, arc: 75, vx: 165, vy: -130, fall: 1900 }
 };
-function shotPosition(t, result, startY) {
+function shotPosition(t, result, start) {
   const p = SHOT_PATHS[result];
   const u = Math.min(1, t / CONFIG.contactSeconds);
   const s = Math.max(0, t - CONFIG.contactSeconds);
   return {
-    x: BALL_HOME.x + (p.x - BALL_HOME.x) * u + p.vx * s,
-    y: Math.min(BALL_HOME.y,
-      startY + (p.y - startY) * u - 4 * p.arc * u * (1 - u) + p.vy * s + p.fall * s * s)
+    x: start.x + (p.x - start.x) * u + p.vx * s,
+    y: Math.min(PLAYER.y - BALL_R,
+      start.y + (p.y - start.y) * u - 4 * p.arc * u * (1 - u) + p.vy * s + p.fall * s * s)
   };
 }
 
@@ -530,17 +735,11 @@ function drawBall(x, y, r, spin) {
   g.fill();
 }
 
-function drawPlayBall() {
-  const shooting = game.state === 'shooting';
-  const pos = shooting
-    ? shotPosition(game.time, game.result, game.launchY)
-    : { x: BALL_HOME.x, y: idleBallY() };
-  const height = BALL_HOME.y - pos.y;
-  g.fillStyle = `rgba(0,0,0,${Math.max(0.08, 0.4 - height / 700)})`;
-  g.beginPath();
-  g.ellipse(pos.x, BALL_HOME.y + BALL_R, BALL_R * 0.95, 4, 0, 0, Math.PI * 2);
-  g.fill();
-  drawBall(pos.x, pos.y, BALL_R, shooting ? -game.time * 9 : 0);
+function drawFlyingBall() {
+  if (game.state !== 'shooting') return;
+  const pos = shotPosition(game.time, game.result, game.launch);
+  drawShadow(pos.x, BALL_R * 0.95, PLAYER.y - BALL_R - pos.y);
+  drawBall(pos.x, pos.y, BALL_R, -game.time * 9);
 }
 
 function drawHud() {
@@ -562,7 +761,7 @@ function drawHud() {
 }
 
 function drawGauge() {
-  const x0 = 30, y = 540, h = 30, unit = (W - x0 * 2) / CONFIG.gaugeLength;
+  const x0 = 30, y = 508, h = 26, unit = (W - x0 * 2) / CONFIG.gaugeLength;
   const zone = game.zone;
   g.fillStyle = 'rgba(12,13,20,.85)';
   g.beginPath();
@@ -575,7 +774,7 @@ function drawGauge() {
   g.fillStyle = COLOR.yellow;
   g.fillRect(x0 + (zone.center - CONFIG.perfectWidth / 2) * unit, y, CONFIG.perfectWidth * unit, h);
   // マーカー
-  const mx = x0 + game.marker * unit;
+  const mx = x0 + barPosition(game.progress) * unit;
   g.fillStyle = '#0c0d14';
   g.fillRect(mx - 3, y - 6, 6, h + 12);
   g.fillStyle = '#fff';
@@ -585,8 +784,9 @@ function drawGauge() {
   g.lineTo(mx - 8, y - 17);
   g.lineTo(mx + 8, y - 17);
   g.fill();
-  if (game.state === 'aiming' && game.stats.made + game.stats.misses === 0) {
-    text('緑でタップ！ 黄色ならパーフェクト', W / 2, 602, 14, COLOR.text, 'center', 700);
+  if (game.state !== 'shooting' && game.stats.made + game.stats.misses === 0) {
+    text('ボタンを長押しして、緑で離す！', W / 2, 112, 17, COLOR.text);
+    text('黄色ならパーフェクト', W / 2, 138, 14, COLOR.yellow, 'center', 700);
   }
 }
 
@@ -649,7 +849,8 @@ function draw() {
   if (game.state === 'title') { drawTitle(); return; }
   if (game.state === 'gameover') { drawGameover(); return; }
   drawHoopBack();
-  drawPlayBall();
+  drawPlayer(currentPose(), game.state !== 'shooting');
+  drawFlyingBall();
   drawHoopFront();
   drawHud();
   drawGauge();
