@@ -86,13 +86,13 @@
 
 // ===== 調整用の定数 =====
 const CONFIG = {
-  levelUp: { perfect: 2, good: 1 },  // 成功した時に進む場所の数
+  points: { perfect: 3, good: 2 },  // 成功した時に入る点数。進む場所はどちらも1つ
   gaugeLength: 100,
   perfectWidth: 4,
   zoneCenter: 75,        // 選手のジャンプの頂点もこの位置になる
   // 難易度（k = 段階）
-  motionStart: 1.2, motionStep: 0.03, motionMin: 0.6,  // バーが0から100まで進む秒数
-  zoneStart: 24, zoneStep: 0.6, zoneMin: 8,            // 成功ゾーンの幅
+  motionStart: 1.2, motionStep: 0.022, motionMin: 0.6,  // バーが0から100まで進む秒数
+  zoneStart: 24, zoneStep: 0.5, zoneMin: 8,            // 成功ゾーンの幅
   // 時間（秒）
   cancelSeconds: 0.1,    // これより早く離したら、ミスにせず構えに戻す
   landSeconds: 0.8,      // 離してから、選手が着地して構えに戻るまで
@@ -110,6 +110,11 @@ const PLACES = [
   ['3ポイント', '6.75m'],
   ['ハーフコート', '12.4m'],
   ['反対側のエンドライン', '26.4m'],
+  ['校庭', '約50m'],
+  ['公民館', '約200m'],
+  ['商店街', '約500m'],
+  ['駅前', '約1km'],
+  ['河川敷', '約2km'],
   ['東京スカイツリー', '約5km'],
   ['横浜', '約27km'],
   ['富士山', '約100km'],
@@ -130,7 +135,12 @@ const PLACES = [
   ['太陽系の外（隣の恒星）', '約4.2光年']
 ];
 const LAST_PLACE = PLACES.length - 1;
-const STORAGE_BEST = { place: 'dokomade.bestPlace', streak: 'dokomade.bestStreak' };
+const FAR_END_PLACE = 4;   // 反対側のエンドライン。体育館の中はここまで
+const SPACE_START = 21;    // ここから先は宇宙。選手はヘルメットをかぶる
+const MOON_PLACE = 22;
+const STORAGE_BEST = { place: 'dokomade.bestPlace28', score: 'dokomade.bestScore', streak: 'dokomade.bestStreak' };
+// 場所が23だった時の記録。FAR_END_PLACE の後に5つ追加したため、番号を変換して引き継ぐ
+const OLD_BEST_PLACE = { key: 'dokomade.bestPlace', last: 22, added: 5 };
 const STORAGE_MUTED = 'freethrow.muted';
 
 // ===== ルール（描画に依存しない純粋な関数） =====
@@ -164,16 +174,21 @@ function judge(position, zone) {
 function isHit(result) {
   return result === 'perfect' || result === 'good';
 }
-// place: 今いる場所（段階 k）、streak: 連続成功数
+// place: 今いる場所（段階 k）、score: スコア、streak: 連続成功数
 function newStats() {
-  return { place: 0, streak: 0 };
+  return { place: 0, score: 0, streak: 0 };
 }
 function applyResult(stats, result) {
   if (!isHit(result)) return stats;
   return {
-    place: Math.min(LAST_PLACE, stats.place + CONFIG.levelUp[result]),
+    place: Math.min(LAST_PLACE, stats.place + 1),
+    score: stats.score + CONFIG.points[result],
     streak: stats.streak + 1
   };
+}
+// 場所が23だった時の番号 → 今の番号
+function convertOldPlace(k) {
+  return k > FAR_END_PLACE ? k + OLD_BEST_PLACE.added : k;
 }
 
 // ===== 保存 =====
@@ -186,6 +201,12 @@ function save(key, value) {
 function loadBest(key, max) {
   const value = Number(load(key));
   return Number.isInteger(value) && value > 0 && value <= max ? value : 0;
+}
+function loadBestPlace() {
+  if (load(STORAGE_BEST.place) !== null) return loadBest(STORAGE_BEST.place, LAST_PLACE);
+  const place = convertOldPlace(loadBest(OLD_BEST_PLACE.key, OLD_BEST_PLACE.last));
+  if (place > 0) save(STORAGE_BEST.place, place);
+  return place;
 }
 
 // ===== 効果音 =====
@@ -297,8 +318,12 @@ const game = {
   resolved: false,     // 今のシュートの結果を反映済みか
   launch: { x: 0, y: 0 },  // ボールが手を離れた位置
   netTime: Infinity,   // ネットが揺れ始めてからの秒数
-  best: { place: loadBest(STORAGE_BEST.place, LAST_PLACE), streak: loadBest(STORAGE_BEST.streak, Infinity) },
-  newBest: { place: false, streak: false }  // このプレイで自己ベストを更新したか
+  best: {
+    place: loadBestPlace(),
+    score: loadBest(STORAGE_BEST.score, Infinity),
+    streak: loadBest(STORAGE_BEST.streak, Infinity)
+  },
+  newBest: { place: false, score: false, streak: false }  // このプレイで自己ベストを更新したか
 };
 
 function setState(state) {
@@ -328,7 +353,7 @@ function moveOn() {
 }
 function startGame() {
   game.stats = newStats();
-  game.newBest = { place: false, streak: false };
+  game.newBest = { place: false, score: false, streak: false };
   game.arrival = -Infinity;
   getReady();
 }
@@ -351,7 +376,7 @@ function resolveShot() {
   game.stats = applyResult(game.stats, game.result);
   if (isHit(game.result)) game.netTime = 0;
   sound.play(isHit(game.result) ? game.result : 'miss');
-  for (const key of ['place', 'streak']) {
+  for (const key of ['place', 'score', 'streak']) {
     if (game.stats[key] <= game.best[key]) continue;
     game.best[key] = game.stats[key];
     game.newBest[key] = true;
@@ -538,6 +563,7 @@ const GYM_SPOTS = [
   { x: courtX(12.4), zoom: 0.48, screenX: 40, arc: 1.7 },
   { x: courtX(26.4), zoom: 0.72, screenX: 90, arc: 2.2 }
 ];
+const FADED_HOOP = 0.22;  // エンドラインで選手と重なる、手前のゴールの濃さ
 const GOAL_CAMERA = { zoom: 1, center: W / 2 };  // center: 画面の中央に映る x 座標
 function gymCamera(k) {
   const { x, zoom, screenX } = GYM_SPOTS[k];
@@ -615,7 +641,8 @@ function drawGym({ left, right, top, bottom }) {
   drawCourtLines();
 }
 // 体育館を1画面分描く。actors: ゴールの手前側より奥に描くもの（選手とボール）
-function drawGymScene(camera, actors, showHoop = true) {
+// farHoop: 反対側のゴールの濃さ（0〜1）
+function drawGymScene(camera, actors, showHoop = true, farHoop = 1) {
   const { zoom, center } = camera;
   g.save();
   g.translate(W / 2 - center * zoom, PLAYER.y * (1 - zoom));  // 足元の高さは変えない
@@ -630,6 +657,7 @@ function drawGymScene(camera, actors, showHoop = true) {
     g.save();
     g.translate(HALF_LINE * 2, 0);  // 反対側のゴール
     g.scale(-1, 1);
+    g.globalAlpha = farHoop;
     drawHoopBack();
     drawHoopFront(Infinity);
     g.restore();
@@ -963,7 +991,6 @@ function drawSkyline(base, step, low, high, color, seed) {
 }
 
 // ----- 宇宙の部品 -----
-const SPACE_START = 16;  // ここから先は宇宙。選手はヘルメットをかぶる
 const HOME_DOT = { x: 320, y: 172 };  // 遠くに小さく見える地球（最後の場所では太陽）
 function drawStars(top = '#05060f', bottom = '#141736') {
   drawSky(top, bottom);
@@ -1036,8 +1063,232 @@ function drawCrater(x, y, r, dark, light) {
 }
 
 const SCENES = {
-  // 東京スカイツリー
+  // ここから5つは、体育館の近所にある架空の町。看板には一般的な言葉だけを使う
+  // 校庭
   5() {
+    drawSky('#3f8fd6', '#dcf1fa');
+    drawCloud(60, 180, 30);
+    drawCloud(250, 150, 22);
+    across(40, (x, i) => disc(x + noise(i) * 14, 440, 30, i % 2 ? '#5fa35c' : '#4c8f52', 26 + noise(i + 5) * 10));
+    // 時計のある校舎
+    box(152, 306, 270, 146, '#f3e8d0');
+    box(148, 300, 278, 8, '#b9a88a');
+    box(204, 254, 52, 198, '#fbf3e0');
+    box(200, 248, 60, 8, '#b9a88a');
+    disc(230, 280, 15, '#8a7a5e');
+    disc(230, 280, 12.5, '#ffffff');
+    strokes('#2b2f3d', 2, [230, 280, 230, 271], [230, 280, 236, 283]);
+    for (const y of [318, 360, 402]) {
+      for (const x of [162, 183, 266, 288, 310, 332, 354, 376, 398]) {
+        box(x, y, 16, 22, '#7fb2d0');
+        box(x + 7, y, 2, 22, '#f3e8d0');
+      }
+      if (y < 400) box(212, y, 36, 22, '#7fb2d0');
+      if (y < 400) box(229, y, 2, 22, '#fbf3e0');
+    }
+    box(212, 408, 36, 44, '#5d7f96');
+    box(229, 408, 2, 44, '#fbf3e0');
+    box(204, 402, 52, 6, '#b9a88a');
+    band(450, 18, '#dcb888');
+    // 鉄棒
+    strokes('#3f6fb0', 5, [262, 468, 262, 432], [298, 468, 298, 420], [334, 468, 334, 408]);
+    strokes('#dfe5ec', 3.5, [262, 433, 298, 433], [298, 421, 334, 421]);
+    drawGround('#cfa26c', '#e3c08e');
+    band(482, 3, 'rgba(255,255,255,.75)');
+    band(544, 4, 'rgba(255,255,255,.75)');
+    across(26, (x, i) => box(x + noise(i) * 20, 490 + noise(i + 7) * 130, 4, 2, 'rgba(110,70,30,.25)'));
+  },
+  // 公民館
+  6() {
+    drawSky('#5aa7dc', '#eef6ec');
+    drawCloud(90, 200, 32);
+    drawCloud(300, 170, 24);
+    // 近所の家
+    across(64, (x, i) => {
+      const h = 26 + noise(i + 12) * 16;
+      box(x + 6, 452 - h, 48, h, ['#e6dccb', '#d5dde2', '#ead9c6'][((i % 3) + 3) % 3]);
+      shape(i % 2 ? '#7d6a66' : '#5f7486', [x, 452 - h], [x + 14, 434 - h], [x + 46, 434 - h], [x + 60, 452 - h]);
+    });
+    across(36, (x, i) => disc(x + noise(i + 2) * 12, 456, 20, '#5d9c58', 14));
+    // 建物
+    box(164, 326, 146, 142, '#c98f6b');
+    for (let y = 338; y < 466; y += 11) strokes('rgba(90,45,25,.16)', 1.2, [164, y, 310, y]);
+    box(152, 314, 170, 14, '#6a5a52');
+    box(152, 314, 170, 4, '#8b786e');
+    for (const x of [174, 204, 242, 272]) {
+      box(x, 338, 26, 24, '#f7f1e4');
+      box(x + 3, 341, 9, 18, '#86bcd3');
+      box(x + 14, 341, 9, 18, '#86bcd3');
+    }
+    box(186, 372, 102, 28, '#fdf8ea');
+    text('公民館', 237, 387, 22, '#4a3a32', 'center', 900);
+    box(178, 402, 118, 7, '#6a5a52');
+    box(204, 409, 66, 59, '#f7f1e4');
+    box(208, 413, 28, 55, '#9ccbdc');
+    box(238, 413, 28, 55, '#9ccbdc');
+    strokes('#5e8ea2', 2, [232, 436, 232, 448], [242, 436, 242, 448]);
+    // 掲示板
+    strokes('#7a5a3c', 5, [18, 468, 18, 398], [66, 468, 66, 398]);
+    box(10, 392, 64, 46, '#7a5a3c');
+    box(14, 396, 56, 38, '#4f8a68');
+    box(18, 400, 16, 20, '#fffdf4');
+    box(38, 402, 12, 15, '#ffe08a');
+    box(54, 400, 13, 18, '#f9c4c4');
+    box(20, 424, 20, 7, '#fffdf4');
+    // 植え込み
+    for (const x of [172, 188, 288, 304, 330, 348]) disc(x, 460, 13, '#3f8a4c', 11);
+    for (const x of [176, 292, 334, 346]) disc(x, 455, 2.5, '#ff8fa8');
+    drawGround('#b3aa9c', '#d3cbbd');
+    across(40, (x) => box(x, 472, 2, 200, 'rgba(0,0,0,.1)'));
+    for (const y of [494, 540, 590]) band(y, 2, 'rgba(0,0,0,.1)');
+  },
+  // 商店街
+  7() {
+    drawSky('#4c97d4', '#fbe9cf', 400);
+    drawCloud(200, 170, 26);
+    const shops = [
+      ['パン', '#c8643c', '#fbe3c0', '#d99a4e'], ['花', '#c65a86', '#fde8ee', '#ef7fa4'], ['やおや', '#3f8f55', '#eaf5dc', '#e8553c'],
+      ['本', '#3b6ca8', '#e4edf7', '#8a6bb0'], ['さかな', '#2f8a9c', '#e0f3f4', '#7fa9c4']
+    ];
+    across(92, (x, i) => {
+      const [name, color, wall, goods] = shops[((i % 5) + 5) % 5], top = 300 + noise(i + 21) * 22;
+      box(x, top, 90, 468 - top, wall);
+      box(x - 1, top - 6, 92, 7, 'rgba(70,55,45,.75)');
+      for (const wx of [14, 52]) {
+        box(x + wx, top + 12, 24, 24, '#6f9db8');
+        box(x + wx + 11, top + 12, 2, 24, wall);
+      }
+      box(x + 6, 364, 78, 24, color);
+      text(name, x + 45, 377, 17, '#fffaf0', 'center', 900);
+      box(x + 8, 404, 74, 64, '#5a4638');
+      for (let n = 0; n < 6; n++) shape(n % 2 ? '#fffaf0' : color, [x + 6 + n * 13, 390], [x + 19 + n * 13, 390], [x + 18 + n * 14 - 3, 408], [x + 4 + n * 14 - 3, 408]);
+      box(x + 12, 446, 66, 22, '#a87a4c');
+      for (let n = 0; n < 6; n++) disc(x + 18 + n * 11, 444, 5, n % 3 === 1 ? '#ffd76a' : goods);
+    });
+    // 通りの上の旗
+    across(24, (x, i) => {
+      const y = 288 + Math.sin(game.clock * 2 + i) * 1.5;
+      strokes('rgba(60,50,50,.6)', 1.2, [x, 286, x + 24, 286]);
+      shape(['#ff6b57', '#ffd43b', '#4fc3f7', '#8ee08e'][((i % 4) + 4) % 4], [x + 4, 286], [x + 20, 286], [x + 12, y + 16]);
+    });
+    // 入口の門
+    for (const x of [172, 288]) {
+      box(x, 232, 10, 236, '#d8503a');
+      box(x - 3, 458, 16, 10, '#8e2f22');
+    }
+    g.strokeStyle = '#d8503a';
+    g.lineWidth = 7;
+    g.beginPath();
+    g.moveTo(177, 234);
+    g.quadraticCurveTo(235, 186, 293, 234);
+    g.stroke();
+    box(172, 226, 126, 36, '#fff6df');
+    box(172, 226, 126, 4, '#ffd43b');
+    box(172, 258, 126, 4, '#ffd43b');
+    text('商店街', 235, 245, 25, '#c8402c', 'center', 900);
+    drawGround('#b98d74', '#dcb79c');
+    for (let row = 0; row < 8; row++) {
+      band(488 + row * 20, 2, 'rgba(90,45,30,.2)');
+      across(40, (x) => box(x + (row % 2) * 20, 470 + row * 20, 2, 19, 'rgba(90,45,30,.2)'));
+    }
+  },
+  // 駅前
+  8() {
+    drawSky('#3c7cc0', '#e6eff2');
+    drawCloud(64, 170, 28);
+    drawSkyline(466, 40, 90, 190, '#a9bfd0', 44);
+    drawSkyline(466, 32, 60, 130, '#8ba6ba', 52);
+    // 高架と、その上を走る電車
+    const span = view.right - view.left + 300;
+    const trainX = view.right - (game.clock * 70 + 120) % span;
+    for (let n = 0; n < 3; n++) {
+      const x = trainX + n * 92;
+      box(x, 298, 89, 30, '#eef1f4');
+      box(x, 318, 89, 5, '#2f9e8f');
+      for (let wx = 7; wx < 80; wx += 20) box(x + wx, 303, 14, 11, '#3f5a70');
+    }
+    band(328, 14, '#8d959e');
+    band(328, 3, '#c3cad0');
+    across(110, (x) => box(x + 20, 342, 16, 124, '#7f8892'));
+    // 駅舎
+    box(158, 366, 150, 102, '#f4ede0');
+    shape('#a8483a', [146, 368], [166, 344], [300, 344], [320, 368]);
+    shape('#a8483a', [198, 346], [233, 316], [268, 346]);
+    disc(233, 336, 9, '#ffffff');
+    strokes('#2b2f3d', 1.8, [233, 336, 233, 330], [233, 336, 237, 338]);
+    box(203, 372, 60, 28, '#2f5f9e');
+    text('駅', 233, 387, 23, '#ffffff', 'center', 900);
+    box(200, 408, 66, 60, '#4a4f5c');
+    for (const x of [208, 226, 244]) {
+      box(x, 440, 14, 28, '#c9d0d8');
+      box(x + 3, 444, 8, 3, '#2fb866');
+    }
+    for (const x of [168, 276]) box(x, 408, 22, 30, '#86b4cc');
+    // バス停とバス
+    strokes('#707985', 4, [40, 468, 40, 396]);
+    disc(40, 392, 14, '#e8553c');
+    text('バス', 40, 393, 11, '#ffffff', 'center', 900);
+    box(30, 412, 20, 24, '#fdfdf8');
+    for (const y of [418, 424, 430]) box(33, y, 14, 2, '#9aa3ad');
+    box(286, 414, 92, 46, '#3f9a6a');
+    box(286, 436, 92, 5, '#f7f3e2');
+    for (const x of [292, 314, 336, 358]) box(x, 419, 18, 14, '#cfe6ef');
+    for (const x of [306, 358]) {
+      disc(x, 460, 8, '#23262e');
+      disc(x, 460, 3.5, '#aeb6c0');
+    }
+    disc(289, 450, 2.5, '#ffe9a0');
+    drawGround('#626a75', '#c9cdd2');
+    across(48, (x) => shape('rgba(255,255,255,.7)', [x, 480], [x + 24, 480], [x + 16, view.bottom], [x - 12, view.bottom]));
+  },
+  // 河川敷
+  9() {
+    drawSky('#46589e', '#ffc27a', 400);
+    disc(222, 232, 44, 'rgba(255,236,180,.3)');
+    disc(222, 232, 28, '#fff0c0');
+    drawCloud(70, 200, 30, 'rgba(255,205,180,.65)');
+    drawCloud(200, 160, 22, 'rgba(255,205,180,.65)');
+    drawSkyline(394, 26, 10, 40, '#8a6d8c', 63);
+    band(390, 10, '#5d6f5a');
+    // 川
+    band(398, 44, '#6d83ad');
+    band(398, 12, '#e0a487');
+    box(198, 398, 48, 44, 'rgba(255,232,170,.45)');
+    across(34, (x, i) => box(x + noise(i) * 20 + Math.sin(game.clock * 0.8 + i) * 4, 404 + noise(i + 6) * 34, 20, 2, 'rgba(255,240,205,.6)'));
+    // 鉄橋と電車
+    const span = view.right - view.left + 260;
+    const trainX = view.left - 220 + (game.clock * 48 + 90) % span;
+    for (let n = 0; n < 3; n++) {
+      box(trainX + n * 62, 302, 60, 18, '#f2e6d4');
+      box(trainX + n * 62, 314, 60, 3, '#d8683c');
+      for (let wx = 5; wx < 54; wx += 13) box(trainX + n * 62 + wx, 305, 9, 7, '#ffe08a');
+    }
+    band(320, 7, '#3c3a52');
+    band(286, 3, '#3c3a52');
+    across(36, (x) => strokes('#3c3a52', 2.5, [x, 322, x + 18, 288], [x + 18, 288, x + 36, 322]));
+    across(144, (x) => box(x + 30, 326, 12, 100, '#4b4964'));
+    // 手前の岸と、風にゆれるススキ
+    band(440, 30, '#6d8a48');
+    across(30, (x, i) => disc(x + noise(i) * 16, 442, 20, '#7b9a50', 6));
+    for (const [x, h] of [[4, 62], [18, 78], [32, 56], [190, 58], [204, 80], [218, 66], [318, 70], [332, 88], [346, 62]]) {
+      const tip = x + 10 + Math.sin(game.clock * 1.3 + x) * 3;
+      strokes('#8c8a4c', 2, [x, 468, tip, 468 - h]);
+      g.save();
+      g.translate(tip + 3, 466 - h);
+      g.rotate(0.45);
+      disc(0, 0, 4, '#f6dfb4', 14);
+      g.restore();
+    }
+    drawGround('#567a3c', '#83a855');
+    band(490, 62, '#b59a72');  // 土手の道
+    band(490, 3, '#cdb48b');
+    across(22, (x, i) => {
+      const y = 566 + noise(i + 3) * 60;
+      strokes('#79a04c', 2, [x, y, x - 3, y - 8], [x, y, x + 4, y - 9]);
+    });
+  },
+  // 東京スカイツリー
+  10() {
     drawSky('#2f6fb5', '#cfe8f3');
     drawCloud(70, 190, 34);
     drawCloud(310, 160, 26);
@@ -1060,7 +1311,7 @@ const SCENES = {
     across(46, (x) => box(x, 482, 2, 200, 'rgba(0,0,0,.14)'));
   },
   // 横浜
-  6() {
+  11() {
     drawSky('#233a78', '#f4ab74', 420);
     disc(70, 380, 26, '#ffe0a3');
     drawSkyline(408, 24, 10, 46, '#5b5f8c', 9);
@@ -1092,7 +1343,7 @@ const SCENES = {
     across(30, (x) => box(x, 472, 2, 200, 'rgba(0,0,0,.22)'));
   },
   // 富士山（山頂）
-  7() {
+  12() {
     drawSky('#234f97', '#ffd9b0', 430);
     disc(258, 372, 30, '#fff1c9');
     disc(258, 372, 46, 'rgba(255,241,201,.3)');
@@ -1116,7 +1367,7 @@ const SCENES = {
     box(210, 408, 50, 5, '#d8482f');
   },
   // 大阪（城）
-  8() {
+  13() {
     drawSky('#2f74c8', '#d5edf8');
     drawCloud(300, 190, 28);
     drawCloud(60, 220, 30);
@@ -1141,7 +1392,7 @@ const SCENES = {
     }
   },
   // 沖縄
-  9() {
+  14() {
     drawSky('#1287d2', '#c4f1f4', 390);
     disc(60, 170, 24, '#fff6c9');
     [[250, 350, 60], [205, 366, 40], [300, 362, 46], [262, 310, 40], [240, 280, 26]].forEach(([x, y, r]) => disc(x, y, r, '#ffffff', r * 0.72));
@@ -1183,7 +1434,7 @@ const SCENES = {
     box(295, 418, 10, 4, '#fff5e0');
   },
   // 台湾
-  10() {
+  15() {
     drawSky('#2a1d5e', '#f28d6d', 440);
     shape('#4b3a72', [view.left, 446], [view.left, 390], [20, 366], [90, 404], [150, 380], [220, 410], [330, 372], [view.right, 400], [view.right, 446]);
     drawSkyline(466, 28, 20, 62, '#3a2d5f', 31);
@@ -1212,7 +1463,7 @@ const SCENES = {
     across(40, (x) => box(x, 472, 2, 200, 'rgba(0,0,0,.18)'));
   },
   // タイ
-  11() {
+  16() {
     drawSky('#d9772f', '#ffe7ad', 440);
     disc(80, 330, 34, '#fff3cf');
     across(48, (x, i) => disc(x, 452, 34, '#6f8a45', 20 + noise(i) * 14));
@@ -1254,7 +1505,7 @@ const SCENES = {
     box(278, 421, 30, 3, '#ffd43b');
   },
   // インド
-  12() {
+  17() {
     drawSky('#c9676f', '#fdebd2', 430);
     disc(66, 300, 28, '#fff2d8');
     across(40, (x, i) => disc(x, 440, 26, '#5f8a57', 14 + noise(i) * 10));
@@ -1298,7 +1549,7 @@ const SCENES = {
     across(44, (x) => box(x, 472, 2, 200, 'rgba(0,0,0,.16)'));
   },
   // フランス
-  13() {
+  18() {
     drawSky('#3a66b0', '#f8dcc9');
     drawCloud(74, 210, 30, 'rgba(255,255,255,.7)');
     drawCloud(312, 170, 24, 'rgba(255,255,255,.7)');
@@ -1333,7 +1584,7 @@ const SCENES = {
     drawGround('#4f8f4a', '#7cba62');
   },
   // ニューヨーク
-  14() {
+  19() {
     drawSky('#0c1638', '#5a5f9c');
     disc(80, 180, 18, '#f7f0d2');
     const tower = (x, w, top, color, seed) => {
@@ -1370,7 +1621,7 @@ const SCENES = {
     }
   },
   // ブラジル
-  15() {
+  20() {
     drawSky('#1a7fc6', '#ffe3a6', 430);
     disc(74, 360, 28, '#fff3c4');
     g.fillStyle = '#5b8f7a';  // 海から突き出た岩山
@@ -1410,7 +1661,7 @@ const SCENES = {
     }
   },
   // 宇宙（静止衛星）
-  16() {
+  21() {
     drawStars();
     drawEarth(262, 366, 88);
     // 足場になる人工衛星
@@ -1428,7 +1679,7 @@ const SCENES = {
     shape('#eef1f6', [150, 428], [178, 428], [170, 441], [158, 441]);
   },
   // 月
-  17() {
+  22() {
     drawStars('#020308', '#0d1020');
     drawEarth(300, 166, 27);
     shape('#6d7078', [view.left, 470], [view.left, 436], [-40, 420], [30, 446], [90, 428], [170, 450], [250, 426], [330, 444], [view.right, 422], [view.right, 470]);
@@ -1446,7 +1697,7 @@ const SCENES = {
     for (const [x, y, r] of [[30, 482, 20], [178, 480, 15], [300, 484, 24], [70, 552, 34], [250, 620, 40]]) drawCrater(x, y, r, '#6d7078', '#b3b6bf');
   },
   // 火星（近くの衛星から）
-  18() {
+  23() {
     drawStars('#0a0508', '#2a1218');
     const x = 226, y = 348, r = 106;
     drawGlow(x, y, r * 0.9, r * 1.25, '255,140,90');
@@ -1462,7 +1713,7 @@ const SCENES = {
     for (const [cx, cy, cr] of [[20, 480, 17], [190, 482, 20], [310, 482, 14], [120, 560, 36]]) drawCrater(cx, cy, cr, '#4d403d', '#87736b');
   },
   // 太陽の近く
-  19() {
+  24() {
     drawStars('#1c0503', '#7a2408');
     const x = 240, y = 372;
     drawGlow(x, y, 90, 260, '255,150,40');
@@ -1485,7 +1736,7 @@ const SCENES = {
     box(110, 524, 3, view.bottom - 524, '#2b303a');
   },
   // 木星（近くの氷の衛星から）
-  20() {
+  25() {
     drawStars('#080711', '#221c33');
     const x = 230, y = 330, r = 124;
     inDisc(x, y, r, '#e6c79c', () => {
@@ -1508,7 +1759,7 @@ const SCENES = {
     strokes('#a4694f', 2, [-40, 480, 60, 496], [40, 478, 150, 486], [170, 476, 300, 494], [20, 540, 190, 560], [120, 600, 330, 570], [230, 478, 210, 640]);
   },
   // 海王星（近くの衛星から）
-  21() {
+  26() {
     drawStars('#02040f', '#0b1a44');
     const x = 230, y = 334, r = 104;
     drawGlow(x, y, r * 0.9, r * 1.22, '80,140,255');
@@ -1533,7 +1784,7 @@ const SCENES = {
     for (const [cx, cy, cr] of [[40, 482, 14], [250, 484, 18], [150, 570, 34]]) drawCrater(cx, cy, cr, '#6f7fa6', '#aebcde');
   },
   // 太陽系の外（隣の恒星）
-  22() {
+  27() {
     drawStars('#0a0418', '#4a1c5c');
     drawGlow(210, 196, 14, 74, '255,226,140');
     disc(210, 196, 19, '#fff3c0');
@@ -1554,7 +1805,7 @@ const SCENES = {
 // 宇宙では、地球（または太陽）が見える方向を矢印で指す
 function goalAngle(k) {
   if (k < SPACE_START) return 0;
-  const target = k === 16 ? { x: 262, y: 366 } : k === 17 ? { x: 300, y: 166 } : HOME_DOT;
+  const target = k === SPACE_START ? { x: 262, y: 366 } : k === MOON_PLACE ? { x: 300, y: 166 } : HOME_DOT;
   return Math.atan2(target.y - GOAL_ARROW.y, target.x - GOAL_ARROW.x);
 }
 
@@ -1614,7 +1865,7 @@ function drawTrail({ x, y }, strength) {
 
 // ----- 場面 -----
 function drawWorld() {
-  if (game.place >= 5) drawFarWorld(); else drawGymWorld();
+  if (game.place > FAR_END_PLACE) drawFarWorld(); else drawGymWorld();
   // 明るい景色でも、上の文字を読めるようにする
   const shade = g.createLinearGradient(0, 0, 0, 104);
   shade.addColorStop(0, 'rgba(12,13,20,.72)');
@@ -1646,17 +1897,19 @@ function drawFarWorld() {
 }
 function drawGymWorld() {
   const spot = GYM_SPOTS[game.place], home = gymCamera(game.place);
+  const farHoop = game.place === FAR_END_PLACE ? FADED_HOOP : 1;
   if (game.state === 'shooting') {
     const start = { x: game.launch.x + spot.x - PLAYER.x, y: game.launch.y };
     drawGymScene(mixCamera(home, GOAL_CAMERA, ease(game.time / game.flight)), () => {
       drawPlayerAt(spot.x, false);
       drawFlyingBall(shotPosition(game.time, game.flight, game.result, start, spot.arc));
-    });
+    }, true, farHoop);
   } else if (game.state === 'moving') {
     const t = ease(game.time / CONFIG.moveSeconds), from = GYM_SPOTS[game.from].x;
-    drawGymScene(mixCamera(GOAL_CAMERA, home, t), () => drawPlayerAt(from + (spot.x - from) * t, true));
+    drawGymScene(mixCamera(GOAL_CAMERA, home, t), () => drawPlayerAt(from + (spot.x - from) * t, true),
+      true, 1 + (farHoop - 1) * t);
   } else {
-    drawGymScene(home, () => drawPlayerAt(spot.x, true));
+    drawGymScene(home, () => drawPlayerAt(spot.x, true), true, farHoop);
     if (toScreenX(home, RIM.x) > view.right) drawGoalArrow(0);
   }
 }
@@ -1690,8 +1943,8 @@ function drawHud() {
   const [name, distance] = PLACES[game.place];
   fitText(name, 23, 34, 28, 190, COLOR.text, 'left');
   text(distance, 24, 63, 18, COLOR.yellow, 'left');
-  text('連続成功', 292, 24, 12, COLOR.dim, 'right', 700);
-  fitText(String(game.stats.streak), 292, 55, 38, 70, COLOR.text, 'right');
+  text('スコア', 292, 24, 12, COLOR.dim, 'right', 700);
+  fitText(String(game.stats.score), 292, 55, 38, 70, COLOR.text, 'right');
 }
 
 function drawGauge() {
@@ -1784,20 +2037,25 @@ function drawTitle() {
 }
 function drawGameover() {
   drawShade();
-  const { place, streak } = game.stats;
+  const { place, score, streak } = game.stats;
   const [name, distance] = PLACES[place];
-  text('ゲーム終了', W / 2, 92, 17, COLOR.dim, 'center', 700);
-  fitText(place ? name : 'ゴール下から', W / 2, 150, 58, 324, COLOR.orange);
-  text(place ? 'まで来た！' : '動けなかった…', W / 2, 206, 36, COLOR.text, 'center', 900);
-  text(distance, W / 2, 256, 26, COLOR.text);
-  text(`連続成功 ${streak}本`, W / 2, 304, 22, COLOR.text);
-  text(game.newBest.streak ? '自己ベスト更新！' : `（自己ベスト ${game.best.streak}本）`, W / 2, 330, 14,
-    game.newBest.streak ? COLOR.yellow : COLOR.dim, 'center', 700);
-  text(game.newBest.place ? '自己ベスト更新！' : '自己ベスト', W / 2, 370, 14,
+  text('ゲーム終了', W / 2, 84, 17, COLOR.dim, 'center', 700);
+  fitText(place ? name : 'ゴール下から', W / 2, 138, 54, 324, COLOR.orange);
+  text(place ? 'まで来た！' : '動けなかった…', W / 2, 190, 32, COLOR.text, 'center', 900);
+  text(distance, W / 2, 230, 24, COLOR.text);
+  // 今回の数と自己ベスト
+  const row = (label, value, best, isNew, y) => {
+    text(label, 30, y, 16, COLOR.text, 'left', 700);
+    fitText(value, 186, y, 28, 80, COLOR.text, 'right');
+    fitText(isNew ? '自己ベスト更新！' : `自己ベスト ${best}`, 330, y, 15, 132, isNew ? COLOR.yellow : COLOR.dim, 'right');
+  };
+  row('スコア', `${score}点`, `${game.best.score}点`, game.newBest.score, 284);
+  row('連続成功', `${streak}本`, `${game.best.streak}本`, game.newBest.streak, 324);
+  text(game.newBest.place ? '自己ベスト更新！' : '自己ベストの場所', W / 2, 370, 14,
     game.newBest.place ? COLOR.yellow : COLOR.dim, 'center', 700);
-  fitText(PLACES[game.best.place][0], W / 2, 396, 24, 320, COLOR.text);
-  fitText(place < LAST_PLACE ? `次は${PLACES[place + 1][0]}` : 'ここが最後の場所！', W / 2, 446, 22, 320, COLOR.yellow);
-  if (game.time >= CONFIG.gameoverLock) drawPrompt('タップでもう一度', 500);
+  fitText(PLACES[game.best.place][0], W / 2, 397, 24, 320, COLOR.text);
+  fitText(place < LAST_PLACE ? `次は${PLACES[place + 1][0]}` : 'ここが最後の場所！', W / 2, 448, 22, 320, COLOR.yellow);
+  if (game.time >= CONFIG.gameoverLock) drawPrompt('タップでもう一度', 504);
 }
 
 function draw() {
@@ -1805,7 +2063,7 @@ function draw() {
   g.setTransform(k, 0, 0, k, view.x * view.dpr, view.y * view.dpr);
   if (game.state === 'title' || game.state === 'gameover') {
     const over = game.state === 'gameover';
-    if (over && game.stats.place >= 5) SCENES[game.stats.place]();
+    if (over && game.stats.place > FAR_END_PLACE) SCENES[game.stats.place]();
     else drawGymScene(GOAL_CAMERA, null, false);  // 文字と重なるため、ゴールは描かない
     if (over) drawGameover(); else drawTitle();
     return;
