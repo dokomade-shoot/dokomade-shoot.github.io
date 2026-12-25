@@ -95,9 +95,12 @@ const CONFIG = {
   zoneStart: 24, zoneStep: 0.6, zoneMin: 8,            // 成功ゾーンの幅
   // 時間（秒）
   cancelSeconds: 0.1,    // これより早く離したら、ミスにせず構えに戻す
-  shootSeconds: 0.8,
-  missSeconds: 1.5,      // ミスした時に、終了画面へ進むまで
-  contactSeconds: 0.5,   // ボールがリングに届くまで
+  landSeconds: 0.8,      // 離してから、選手が着地して構えに戻るまで
+  flightStart: 0.8, flightStep: 0.1, flightMax: 2.5,  // ボールがリングに届くまで（k で決まる）
+  hitSeconds: 0.45,      // 成功を見せてから、次の場所へ移り始めるまで
+  missSeconds: 1.1,      // ミスを見せてから、終了画面へ進むまで
+  moveSeconds: 0.6,      // 次の場所への移動
+  bannerSeconds: 1.6,    // 「○○まで来た！」を表示する時間（移動中を含む）
   gameoverLock: 0.5      // ゲーム終了後、入力を受け付けない時間
 };
 // 段階 k の順に並べた [場所, 距離の表示]
@@ -136,6 +139,9 @@ function motionSeconds(k) {
 }
 function zoneWidth(k) {
   return Math.max(CONFIG.zoneMin, CONFIG.zoneStart - CONFIG.zoneStep * k);
+}
+function flightSeconds(k) {
+  return Math.min(CONFIG.flightMax, CONFIG.flightStart + CONFIG.flightStep * k);
 }
 function createZone(k) {
   return { center: CONFIG.zoneCenter, width: zoneWidth(k) };
@@ -282,6 +288,9 @@ const game = {
   place: 0,            // 今のシュートを打つ場所。成功しても、次に構えるまで変えない
   zone: createZone(0),
   motionLength: motionSeconds(0),  // 今のシュートのモーションの秒数
+  flight: flightSeconds(0),        // 今のシュートでボールが飛ぶ秒数
+  from: 0,             // 移動する前の場所
+  arrival: -Infinity,  // 最後に移動を始めた時の clock
   progress: 0,         // モーションの進行度。離した後はその時の値を保つ
   held: null,          // モーションを始めた入力（'key' またはポインターの番号）
   result: null,
@@ -299,17 +308,28 @@ function setState(state) {
   shootButton.hidden = state === 'title' || state === 'gameover';
   shootButton.classList.toggle('pressed', state === 'motion');
 }
-function getReady() {
+function prepareShot() {
   game.place = game.stats.place;
   game.zone = createZone(game.place);
   game.motionLength = motionSeconds(game.place);
+  game.flight = flightSeconds(game.place);
   game.progress = 0;
   game.result = null;
+}
+function getReady() {
+  prepareShot();
   setState('ready');
+}
+function moveOn() {
+  game.from = game.place;
+  prepareShot();
+  game.arrival = game.clock;
+  setState('moving');
 }
 function startGame() {
   game.stats = newStats();
   game.newBest = { place: false, streak: false };
+  game.arrival = -Infinity;
   getReady();
 }
 function startMotion(source) {
@@ -346,13 +366,16 @@ function update(dt) {
     game.progress = motionProgress(game.time, game.motionLength);
     if (game.progress >= 1) shoot();  // 最後まで離さなかった
   } else if (game.state === 'shooting') {
-    if (!game.resolved && game.time >= CONFIG.contactSeconds) resolveShot();
+    const after = game.time - game.flight;  // リングに届いてからの秒数
+    if (!game.resolved && after >= 0) resolveShot();
     if (isHit(game.result)) {
-      if (game.time >= CONFIG.shootSeconds) getReady();
-    } else if (game.time >= CONFIG.missSeconds) {
+      if (after >= CONFIG.hitSeconds) moveOn();
+    } else if (after >= CONFIG.missSeconds) {
       setState('gameover');
       sound.play('gameover');
     }
+  } else if (game.state === 'moving' && game.time >= CONFIG.moveSeconds) {
+    setState('ready');
   }
 }
 
@@ -502,8 +525,60 @@ function line(x1, y1, x2, y2) {
   g.stroke();
 }
 
-function drawGym() {
-  const { left, right, top, bottom } = view;
+// ----- 体育館とカメラ -----
+// 体育館の中の座標は、ゴールを固定し、1m を COURT_SCALE として左へ伸ばす
+const COURT_SCALE = 44;
+const courtX = (meters) => RIM.x - meters * COURT_SCALE;  // リングからの距離 → x 座標
+const NEAR_END = courtX(-1.575), HALF_LINE = courtX(12.425), FAR_END = courtX(26.425);
+// x: 選手の位置、zoom: 引き具合、screenX: 画面上で選手を置く位置、arc: 放物線の高さの倍率
+const GYM_SPOTS = [
+  { x: courtX(1.5), zoom: 1, screenX: courtX(1.5), arc: 0.55 },  // 1m だとネットに重なるため少し離す
+  { x: courtX(4.2), zoom: 1, screenX: courtX(4.2), arc: 1 },
+  { x: courtX(6.75), zoom: 0.76, screenX: 48, arc: 1.2 },
+  { x: courtX(12.4), zoom: 0.48, screenX: 40, arc: 1.7 },
+  { x: courtX(26.4), zoom: 0.72, screenX: 90, arc: 2.2 }
+];
+const GOAL_CAMERA = { zoom: 1, center: W / 2 };  // center: 画面の中央に映る x 座標
+function gymCamera(k) {
+  const { x, zoom, screenX } = GYM_SPOTS[k];
+  return { zoom, center: x + (W / 2 - screenX) / zoom };
+}
+function mixCamera(a, b, t) {
+  return { zoom: a.zoom * (b.zoom / a.zoom) ** t, center: a.center + (b.center - a.center) * t };
+}
+const toScreenX = (camera, x) => (x - camera.center) * camera.zoom + W / 2;
+
+function drawCourtLines() {
+  const mid = PLAYER.y + 2, DEPTH = 0.18;  // 奥行きをつぶして、床に描いた線に見せる
+  const half = 7.5 * COURT_SCALE * DEPTH, keyHalf = 2.45 * COURT_SCALE * DEPTH;
+  const circle = 1.8 * COURT_SCALE, arc = 6.75 * COURT_SCALE;
+  g.lineWidth = 3;
+  for (const mirrored of [false, true]) {
+    g.save();
+    if (mirrored) { g.translate(HALF_LINE * 2, 0); g.scale(-1, 1); }
+    const free = courtX(4.225);
+    g.fillStyle = 'rgba(214,84,48,.35)';
+    g.fillRect(free, mid - keyHalf, NEAR_END - free, keyHalf * 2);
+    g.strokeStyle = 'rgba(244,239,230,.55)';
+    g.strokeRect(free, mid - keyHalf, NEAR_END - free, keyHalf * 2);
+    g.beginPath();
+    g.ellipse(free, mid, circle, circle * DEPTH, 0, Math.PI / 2, Math.PI * 1.5);
+    g.stroke();
+    g.beginPath();
+    g.moveTo(NEAR_END, mid - arc * DEPTH);
+    g.ellipse(RIM.x, mid, arc, arc * DEPTH, 0, -Math.PI / 2, Math.PI / 2, true);
+    g.lineTo(NEAR_END, mid + arc * DEPTH);
+    g.stroke();
+    g.restore();
+  }
+  g.strokeRect(FAR_END, mid - half, NEAR_END - FAR_END, half * 2);
+  line(HALF_LINE, mid - half, HALF_LINE, mid + half);
+  g.beginPath();
+  g.ellipse(HALF_LINE, mid, circle, circle * DEPTH, 0, 0, Math.PI * 2);
+  g.stroke();
+}
+// area: 今映っている範囲（体育館の座標）
+function drawGym({ left, right, top, bottom }) {
   const width = right - left;
   // 壁
   const wall = g.createLinearGradient(0, 0, 0, FLOOR_Y);
@@ -518,6 +593,7 @@ function drawGym() {
   g.fillRect(left, FLOOR_Y - 34, width, 34);
   g.fillStyle = 'rgba(245,130,42,.5)';
   g.fillRect(left, FLOOR_Y - 36, width, 3);
+  text('TOKYO', 120, 340, 34, 'rgba(244,239,230,.13)', 'center', 900);
   // ゴールを照らす光
   const light = g.createRadialGradient(RIM.x, 230, 10, RIM.x, 230, 230);
   light.addColorStop(0, 'rgba(255,226,170,.2)');
@@ -536,9 +612,32 @@ function drawGym() {
     const y = FLOOR_Y + i * i * 5;
     line(left, y, right, y);
   }
-  g.strokeStyle = 'rgba(244,239,230,.45)';
-  g.lineWidth = 3;
-  line(left, 474, right, 474);
+  drawCourtLines();
+}
+// 体育館を1画面分描く。actors: ゴールの手前側より奥に描くもの（選手とボール）
+function drawGymScene(camera, actors, showHoop = true) {
+  const { zoom, center } = camera;
+  g.save();
+  g.translate(W / 2 - center * zoom, PLAYER.y * (1 - zoom));  // 足元の高さは変えない
+  g.scale(zoom, zoom);
+  drawGym({
+    left: center + (view.left - W / 2) / zoom,
+    right: center + (view.right - W / 2) / zoom,
+    top: PLAYER.y + (view.top - PLAYER.y) / zoom,
+    bottom: PLAYER.y + (view.bottom - PLAYER.y) / zoom
+  });
+  if (showHoop) {
+    g.save();
+    g.translate(HALF_LINE * 2, 0);  // 反対側のゴール
+    g.scale(-1, 1);
+    drawHoopBack();
+    drawHoopFront(Infinity);
+    g.restore();
+    drawHoopBack();
+  }
+  if (actors) actors();
+  if (showHoop) drawHoopFront(game.netTime);
+  g.restore();
 }
 
 function drawHoopBack() {
@@ -561,9 +660,10 @@ function drawHoopBack() {
   g.stroke();
 }
 
-function drawHoopFront() {
-  const decay = game.netTime < 1.2 ? Math.exp(-game.netTime * 4) : 0;
-  const sway = decay ? Math.sin(game.netTime * 22) * 9 * decay : 0;
+// netTime: ネットが揺れ始めてからの秒数
+function drawHoopFront(netTime) {
+  const decay = netTime < 1.2 ? Math.exp(-netTime * 4) : 0;
+  const sway = decay ? Math.sin(netTime * 22) * 9 * decay : 0;
   const bulge = 7 * decay;
   const ROWS = 4, COLS = 6, DEPTH = 50;
   const point = (col, row) => {
@@ -641,7 +741,7 @@ function shootingPose(t, releaseP, length) {
   if (releaseP > JUMP.start) {  // 踏み切った後なら、ジャンプの続きをそのまま進める
     pose.lift = jumpLift(releaseP + t / length);
     const landed = t - (JUMP.end - releaseP) * length;
-    const rest = CONFIG.shootSeconds - (JUMP.end - releaseP) * length;
+    const rest = CONFIG.landSeconds - (JUMP.end - releaseP) * length;
     if (landed > 0 && rest > 0) {
       pose.crouch += 0.45 * Math.min(1, rest / 0.3) * Math.sin(Math.min(1, landed / rest) * Math.PI);
     }
@@ -649,9 +749,12 @@ function shootingPose(t, releaseP, length) {
   return pose;
 }
 function currentPose() {
-  return game.state === 'shooting'
-    ? shootingPose(game.time, game.progress, game.motionLength)
-    : motionPose(game.progress);
+  if (game.state === 'shooting') return shootingPose(game.time, game.progress, game.motionLength);
+  const pose = motionPose(game.progress);
+  if (game.state === 'moving') {  // 小さく跳ねながら下がる
+    pose.lift = Math.abs(Math.sin(Math.min(1, game.time / CONFIG.moveSeconds) * Math.PI * 3)) * 12;
+  }
+  return pose;
 }
 // 2本の骨の間の関節（ひざ、ひじ）の位置。side は曲げる向き
 function joint(a, b, length, side) {
@@ -727,7 +830,7 @@ function drawPlayer(pose, holding) {
   g.restore();
 }
 
-// リリースから t 秒後のボールの位置。前半は放物線、後半は結果ごとの動き
+// リリースから t 秒後の、体育館の中でのボールの位置。リングまでは放物線、その後は結果ごとの動き
 // land: リングに届いてから床に着くまでの秒数。その後は転がって止まる
 const SHOT_PATHS = {
   perfect: { x: RIM.x, y: RIM.y, arc: 110, vx: 0, vy: 300, fall: 900, land: 0.32 },
@@ -735,15 +838,15 @@ const SHOT_PATHS = {
   short:   { x: 208, y: 262, arc: 100, vx: -130, vy: 40, fall: 1900, land: 0.31 },
   long:    { x: 296, y: 176, arc: 75, vx: 165, vy: -130, fall: 1900, land: 0.42 }
 };
-function shotPosition(t, result, start) {
+function shotPosition(t, flight, result, start, arc) {
   const p = SHOT_PATHS[result];
-  const u = Math.min(1, t / CONFIG.contactSeconds);
-  const s = Math.max(0, t - CONFIG.contactSeconds);
+  const u = Math.min(1, t / flight);
+  const s = Math.max(0, t - flight);
   const roll = Math.max(0, s - p.land);
   return {
     x: start.x + (p.x - start.x) * u + p.vx * (Math.min(s, p.land) + (1 - Math.exp(-6 * roll)) / 6),
     y: Math.min(PLAYER.y - BALL_R,
-      start.y + (p.y - start.y) * u - 4 * p.arc * u * (1 - u) + p.vy * s + p.fall * s * s)
+      start.y + (p.y - start.y) * u - 4 * p.arc * arc * u * (1 - u) + p.vy * s + p.fall * s * s)
   };
 }
 
@@ -773,11 +876,58 @@ function drawBall(x, y, r, spin) {
   g.fill();
 }
 
-function drawFlyingBall() {
-  if (game.state !== 'shooting') return;
-  const pos = shotPosition(game.time, game.result, game.launch);
+function drawFlyingBall(pos) {
   drawShadow(pos.x, BALL_R * 0.95, PLAYER.y - BALL_R - pos.y);
   drawBall(pos.x, pos.y, BALL_R, -game.time * 9);
+}
+// 選手を x の位置に描く
+function drawPlayerAt(x, holding) {
+  g.save();
+  g.translate(x - PLAYER.x, 0);
+  drawPlayer(currentPose(), holding);
+  g.restore();
+}
+
+// ----- 場面 -----
+function drawWorld() {
+  const spot = GYM_SPOTS[Math.min(game.place, 4)], home = gymCamera(GYM_SPOTS.indexOf(spot));
+  if (game.state === 'shooting') {
+    const start = { x: game.launch.x + spot.x - PLAYER.x, y: game.launch.y };
+    drawGymScene(mixCamera(home, GOAL_CAMERA, ease(game.time / game.flight)), () => {
+      drawPlayerAt(spot.x, false);
+      drawFlyingBall(shotPosition(game.time, game.flight, game.result, start, spot.arc));
+    });
+  } else if (game.state === 'moving') {
+    const t = ease(game.time / CONFIG.moveSeconds), from = GYM_SPOTS[Math.min(game.from, 4)].x;
+    drawGymScene(mixCamera(GOAL_CAMERA, home, t), () => drawPlayerAt(from + (spot.x - from) * t, true));
+  } else {
+    drawGymScene(home, () => drawPlayerAt(spot.x, true));
+    if (toScreenX(home, RIM.x) > view.right) drawGoalArrow(0);
+  }
+}
+// angle: ゴールの方向（ラジアン、0 が右）
+function drawGoalArrow(angle) {
+  const x = W - 40, y = 250, push = Math.sin(game.clock * 5) * 3;
+  g.save();
+  g.translate(x, y);
+  g.fillStyle = 'rgba(12,13,20,.72)';
+  g.beginPath();
+  g.arc(0, 0, 26, 0, Math.PI * 2);
+  g.fill();
+  g.rotate(angle);
+  g.translate(push, 0);
+  g.fillStyle = COLOR.orange;
+  g.beginPath();
+  g.moveTo(17, 0);
+  g.lineTo(2, -14);
+  g.lineTo(2, -5);
+  g.lineTo(-15, -5);
+  g.lineTo(-15, 5);
+  g.lineTo(2, 5);
+  g.lineTo(2, 14);
+  g.fill();
+  g.restore();
+  outlineText('ゴール', x, y + 40, 14, COLOR.text, 4);
 }
 
 function drawHud() {
@@ -812,31 +962,49 @@ function drawGauge() {
   g.lineTo(mx - 8, y - 17);
   g.lineTo(mx + 8, y - 17);
   g.fill();
-  if (game.state !== 'shooting' && game.stats.streak === 0) {
+  if (game.stats.streak === 0 && (game.state === 'ready' || game.state === 'motion')) {
     text('ボタンを長押しして、緑で離す！', W / 2, 112, 17, COLOR.text);
     text('黄色ならパーフェクト', W / 2, 138, 14, COLOR.yellow, 'center', 700);
   }
 }
 
+function outlineText(str, x, y, size, color, border = 9) {
+  g.font = `900 ${size}px ${FONT}`;
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.lineJoin = 'round';
+  g.lineWidth = border;
+  g.strokeStyle = '#14161f';
+  g.strokeText(str, x, y);
+  text(str, x, y, size, color, 'center', 900);
+}
 function drawResult() {
   if (game.state !== 'shooting' || !game.resolved) return;
-  const t = game.time - CONFIG.contactSeconds;
   const label = { perfect: 'PERFECT!', short: '早い！', long: '遅い！' }[game.result];
-  if (label) {
-    const pop = 1 + 0.5 * Math.max(0, 1 - t / 0.12);
-    g.save();
-    g.translate(W / 2, 134);
-    g.scale(pop, pop);
-    g.lineJoin = 'round';
-    g.lineWidth = 9;
-    g.strokeStyle = '#14161f';
-    g.font = `900 46px ${FONT}`;
-    g.textAlign = 'center';
-    g.textBaseline = 'middle';
-    g.strokeText(label, 0, 0);
-    text(label, 0, 0, 46, isHit(game.result) ? COLOR.yellow : COLOR.red, 'center', 900);
-    g.restore();
+  if (!label) return;
+  const pop = 1 + 0.5 * Math.max(0, 1 - (game.time - game.flight) / 0.12);
+  g.save();
+  g.translate(W / 2, 134);
+  g.scale(pop, pop);
+  outlineText(label, 0, 0, 46, isHit(game.result) ? COLOR.yellow : COLOR.red);
+  g.restore();
+}
+// 「○○まで来た！」。移動中から、次のシュートを始めるまで表示する
+function drawBanner() {
+  if (game.state !== 'moving' && game.state !== 'ready') return;
+  const t = game.clock - game.arrival;
+  if (t > CONFIG.bannerSeconds) return;
+  g.save();
+  g.globalAlpha = Math.min(1, t / 0.12, (CONFIG.bannerSeconds - t) / 0.25);
+  if (game.from === game.place) {
+    outlineText(`${game.stats.streak}本連続！`, W / 2, 134, 40, COLOR.yellow);
+  } else {
+    const name = PLACES[game.place][0];
+    g.font = `900 42px ${FONT}`;
+    outlineText(name, W / 2, 118, 42 * Math.min(1, 330 / g.measureText(name).width), COLOR.orange);
+    outlineText('まで来た！', W / 2, 160, 28, COLOR.text);
   }
+  g.restore();
 }
 
 function drawShade() {
@@ -879,17 +1047,16 @@ function drawGameover() {
 function draw() {
   const k = view.scale * view.dpr;
   g.setTransform(k, 0, 0, k, view.x * view.dpr, view.y * view.dpr);
-  drawGym();
-  // タイトルと終了画面は文字と重なるため、ゴールを描かない
-  if (game.state === 'title') { drawTitle(); return; }
-  if (game.state === 'gameover') { drawGameover(); return; }
-  drawHoopBack();
-  drawPlayer(currentPose(), game.state !== 'shooting');
-  drawFlyingBall();
-  drawHoopFront();
+  if (game.state === 'title' || game.state === 'gameover') {
+    drawGymScene(GOAL_CAMERA, null, false);  // 文字と重なるため、ゴールは描かない
+    if (game.state === 'title') drawTitle(); else drawGameover();
+    return;
+  }
+  drawWorld();
   drawHud();
   drawGauge();
   drawResult();
+  drawBanner();
 }
 
 function frame() {
