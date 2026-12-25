@@ -86,8 +86,7 @@
 
 // ===== 調整用の定数 =====
 const CONFIG = {
-  baseDistance: 5,       // 1本目の距離（m）。段階が1つ進むごとに2倍になる
-  levelUp: { perfect: 2, good: 1 },  // 成功した時に進む段階
+  levelUp: { perfect: 2, good: 1 },  // 成功した時に進む場所の数
   gaugeLength: 100,
   perfectWidth: 4,
   zoneCenter: 75,        // 選手のジャンプの頂点もこの位置になる
@@ -101,7 +100,34 @@ const CONFIG = {
   contactSeconds: 0.5,   // ボールがリングに届くまで
   gameoverLock: 0.5      // ゲーム終了後、入力を受け付けない時間
 };
-const STORAGE_BEST = { distance: 'dokomade.bestDistance', streak: 'dokomade.bestStreak' };
+// 段階 k の順に並べた [場所, 距離の表示]
+const PLACES = [
+  ['ゴール下', '1m'],
+  ['フリースロー', '4.2m'],
+  ['3ポイント', '6.75m'],
+  ['ハーフコート', '12.4m'],
+  ['反対側のエンドライン', '26.4m'],
+  ['東京スカイツリー', '約5km'],
+  ['横浜', '約27km'],
+  ['富士山', '約100km'],
+  ['大阪', '約400km'],
+  ['沖縄', '約1,560km'],
+  ['台湾', '約2,110km'],
+  ['タイ', '約4,610km'],
+  ['インド', '約5,840km'],
+  ['フランス', '約9,720km'],
+  ['ニューヨーク', '約1.08万km'],
+  ['ブラジル', '約1.85万km'],
+  ['宇宙（静止衛星）', '約3.6万km'],
+  ['月', '約38万km'],
+  ['火星', '約5,600万km'],
+  ['太陽の近く', '約1.5億km'],
+  ['木星', '約5.9億km'],
+  ['海王星', '約43億km'],
+  ['太陽系の外（隣の恒星）', '約4.2光年']
+];
+const LAST_PLACE = PLACES.length - 1;
+const STORAGE_BEST = { place: 'dokomade.bestPlace', streak: 'dokomade.bestStreak' };
 const STORAGE_MUTED = 'freethrow.muted';
 
 // ===== ルール（描画に依存しない純粋な関数） =====
@@ -113,17 +139,6 @@ function zoneWidth(k) {
 }
 function createZone(k) {
   return { center: CONFIG.zoneCenter, width: zoneWidth(k) };
-}
-function shotDistance(k) {
-  return CONFIG.baseDistance * 2 ** k;
-}
-// 例: 640m、1.28km、5,243km、1.05万km、1.72億km
-function formatDistance(meters) {
-  if (meters < 1000) return Math.round(meters) + 'm';
-  const km = meters / 1000;
-  const [size, unit] = km >= 1e8 ? [1e8, '億km'] : km >= 1e4 ? [1e4, '万km'] : [1, 'km'];
-  const value = km / size;
-  return (value < 100 ? Number(value.toPrecision(3)) : Math.round(value).toLocaleString('en-US')) + unit;
 }
 // 進行度（0〜1）。バーと選手の動きは、どちらもこの値から計算する
 function motionProgress(seconds, length) {
@@ -143,16 +158,15 @@ function judge(position, zone) {
 function isHit(result) {
   return result === 'perfect' || result === 'good';
 }
-// level: 段階、streak: 連続成功数、distance: 最後に成功したシュートの距離（m）
+// place: 今いる場所（段階 k）、streak: 連続成功数
 function newStats() {
-  return { level: 0, streak: 0, distance: 0 };
+  return { place: 0, streak: 0 };
 }
 function applyResult(stats, result) {
   if (!isHit(result)) return stats;
   return {
-    level: stats.level + CONFIG.levelUp[result],
-    streak: stats.streak + 1,
-    distance: shotDistance(stats.level)
+    place: Math.min(LAST_PLACE, stats.place + CONFIG.levelUp[result]),
+    streak: stats.streak + 1
   };
 }
 
@@ -163,9 +177,9 @@ function load(key) {
 function save(key, value) {
   try { localStorage.setItem(key, String(value)); } catch (e) { /* 保存できなくても続行 */ }
 }
-function loadBest(key) {
+function loadBest(key, max) {
   const value = Number(load(key));
-  return Number.isInteger(value) && value > 0 ? value : 0;
+  return Number.isInteger(value) && value > 0 && value <= max ? value : 0;
 }
 
 // ===== 効果音 =====
@@ -265,7 +279,7 @@ const game = {
   time: 0,             // 現在の状態に入ってからの秒数
   clock: 0,            // 見た目用の通算秒数
   stats: newStats(),
-  distance: shotDistance(0),       // 今のシュートの距離（m）
+  place: 0,            // 今のシュートを打つ場所。成功しても、次に構えるまで変えない
   zone: createZone(0),
   motionLength: motionSeconds(0),  // 今のシュートのモーションの秒数
   progress: 0,         // モーションの進行度。離した後はその時の値を保つ
@@ -274,8 +288,8 @@ const game = {
   resolved: false,     // 今のシュートの結果を反映済みか
   launch: { x: 0, y: 0 },  // ボールが手を離れた位置
   netTime: Infinity,   // ネットが揺れ始めてからの秒数
-  best: { distance: loadBest(STORAGE_BEST.distance), streak: loadBest(STORAGE_BEST.streak) },
-  newBest: { distance: false, streak: false }  // このプレイで自己ベストを更新したか
+  best: { place: loadBest(STORAGE_BEST.place, LAST_PLACE), streak: loadBest(STORAGE_BEST.streak, Infinity) },
+  newBest: { place: false, streak: false }  // このプレイで自己ベストを更新したか
 };
 
 function setState(state) {
@@ -286,16 +300,16 @@ function setState(state) {
   shootButton.classList.toggle('pressed', state === 'motion');
 }
 function getReady() {
-  game.distance = shotDistance(game.stats.level);
-  game.zone = createZone(game.stats.level);
-  game.motionLength = motionSeconds(game.stats.level);
+  game.place = game.stats.place;
+  game.zone = createZone(game.place);
+  game.motionLength = motionSeconds(game.place);
   game.progress = 0;
   game.result = null;
   setState('ready');
 }
 function startGame() {
   game.stats = newStats();
-  game.newBest = { distance: false, streak: false };
+  game.newBest = { place: false, streak: false };
   getReady();
 }
 function startMotion(source) {
@@ -317,7 +331,7 @@ function resolveShot() {
   game.stats = applyResult(game.stats, game.result);
   if (isHit(game.result)) game.netTime = 0;
   sound.play(isHit(game.result) ? game.result : 'miss');
-  for (const key of ['distance', 'streak']) {
+  for (const key of ['place', 'streak']) {
     if (game.stats[key] <= game.best[key]) continue;
     game.best[key] = game.stats[key];
     game.newBest[key] = true;
@@ -767,8 +781,9 @@ function drawFlyingBall() {
 }
 
 function drawHud() {
-  text('現在の距離', 24, 24, 12, COLOR.dim, 'left', 700);
-  fitText(formatDistance(game.distance), 23, 55, 38, 180, COLOR.text, 'left');
+  const [name, distance] = PLACES[game.place];
+  fitText(name, 23, 34, 28, 190, COLOR.text, 'left');
+  text(distance, 24, 63, 18, COLOR.yellow, 'left');
   text('連続成功', 292, 24, 12, COLOR.dim, 'right', 700);
   fitText(String(game.stats.streak), 292, 55, 38, 70, COLOR.text, 'right');
 }
@@ -839,23 +854,25 @@ function drawTitle() {
   text('どこまで', W / 2, 224, 34, COLOR.text, 'center', 900);
   text('シュート', W / 2, 272, 46, COLOR.orange, 'center', 900);
   text('自己ベスト', W / 2, 350, 14, COLOR.dim, 'center', 700);
-  fitText(formatDistance(game.best.distance), W / 2, 388, 40, 320, COLOR.text);
+  fitText(PLACES[game.best.place][0], W / 2, 388, 36, 320, COLOR.text);
   text(`連続成功 ${game.best.streak}本`, W / 2, 428, 17, COLOR.text, 'center', 700);
   drawPrompt('タップでスタート', 516);
 }
-function drawBest(value, isNew, y) {
-  if (isNew) text(`自己ベスト更新！ ${value}`, W / 2, y, 17, COLOR.yellow);
-  else text(`自己ベスト ${value}`, W / 2, y, 16, COLOR.dim, 'center', 700);
-}
 function drawGameover() {
   drawShade();
-  text('ゲーム終了', W / 2, 112, 26, COLOR.text);
-  text('届いた距離', W / 2, 172, 14, COLOR.dim, 'center', 700);
-  fitText(formatDistance(game.stats.distance), W / 2, 222, 68, 320, COLOR.orange);
-  drawBest(formatDistance(game.best.distance), game.newBest.distance, 276);
-  text('連続成功数', W / 2, 336, 14, COLOR.dim, 'center', 700);
-  fitText(`${game.stats.streak}本`, W / 2, 374, 46, 320, COLOR.text);
-  drawBest(`${game.best.streak}本`, game.newBest.streak, 416);
+  const { place, streak } = game.stats;
+  const [name, distance] = PLACES[place];
+  text('ゲーム終了', W / 2, 92, 17, COLOR.dim, 'center', 700);
+  fitText(place ? name : 'ゴール下から', W / 2, 150, 58, 324, COLOR.orange);
+  text(place ? 'まで来た！' : '動けなかった…', W / 2, 206, 36, COLOR.text, 'center', 900);
+  text(distance, W / 2, 256, 26, COLOR.text);
+  text(`連続成功 ${streak}本`, W / 2, 304, 22, COLOR.text);
+  text(game.newBest.streak ? '自己ベスト更新！' : `（自己ベスト ${game.best.streak}本）`, W / 2, 330, 14,
+    game.newBest.streak ? COLOR.yellow : COLOR.dim, 'center', 700);
+  text(game.newBest.place ? '自己ベスト更新！' : '自己ベスト', W / 2, 370, 14,
+    game.newBest.place ? COLOR.yellow : COLOR.dim, 'center', 700);
+  fitText(PLACES[game.best.place][0], W / 2, 396, 24, 320, COLOR.text);
+  fitText(place < LAST_PLACE ? `次は${PLACES[place + 1][0]}` : 'ここが最後の場所！', W / 2, 446, 22, 320, COLOR.yellow);
   if (game.time >= CONFIG.gameoverLock) drawPrompt('タップでもう一度', 500);
 }
 
